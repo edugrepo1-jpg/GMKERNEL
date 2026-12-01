@@ -1,44 +1,25 @@
-## Build instructions:
+# GMKERNEL para Galaxy S20 FE Exynos
 
-1. Set up build environment as per Google documentation
+Kernel Linux 4.19 para o **Samsung Galaxy S20 FE Exynos (SM-G780F / r8s)**.
+Projeto mantido por [GMNevz](https://github.com/edugrepo1-jpg).
 
-https://source.android.com/docs/setup/start/requirements
+## GMKERNEL v5.0.0
 
-* The `libarchive-tools` package is also necessary to patch the toolchain.
-* The `ccache` package is necessary if you wish to build with CCache (Quicker subsequest builds)
+- Port do Ragnarok Sweep para o r8s, com clocks automáticos e controle térmico ativo.
+- CPU M5 até 3.341 MHz, Cortex-A76 até 2.504 MHz e Cortex-A55 até 2.002 MHz.
+- Mali-G77 até 1.196 MHz, com ajuste de tensão e recuperação de falhas do driver.
+- ChargeMaxV3 ativo para carregamento rápido via cabo.
+- KernelSU-Next integrado. O build testado com ColorOS usou SuSFS 2.3.0 NON-GKI e Manager com UAPI 6.
 
-2. Properly clone repository with submodules (KernelSU and toolchains)
+## Código e build
 
-```git clone --recurse-submodules https://github.com/Android-Artisan/android_kernel_samsung_exynos990.git```
+A tag [v5.0.0-source](https://github.com/edugrepo1-jpg/GMKERNEL/tree/v5.0.0-source)
+preserva a árvore da [revisão original do kernel](https://github.com/edugrepo1-jpg/android_kernel_samsung_exynos990/tree/973e0b2d0ca17318087fd0e2eec71eccf7d9526d).
+O submódulo KernelSU-Next aponta para a revisão usada nesse build.
 
-3. Build for your device without CCache and with KSU
+O [build de teste no GitHub Actions](https://github.com/edugrepo1-jpg/gm-r8s-susfs-ci/actions/runs/46712202650)
+aplica os patches do SuSFS, guardados em um artefato criptografado.
+A imagem testada foi empacotada com o cabeçalho e o ramdisk do ColorOS do r8s.
 
-```./build.sh -m c2slte -k y -c n```
-
-4. Fetch the flashable zip of the kernel that was just compiled
-
-```build/out/[your_device]/ArtisanKRNL...zip```
-
-5. Flash it using a supported recovery like TWRP either using the install function or ADB Sideload
-
-6. Enjoy!
-
-Linux kernel
-============
-
-There are several guides for kernel developers and users. These guides can
-be rendered in a number of formats, like HTML and PDF. Please read
-Documentation/admin-guide/README.rst first.
-
-In order to build the documentation, use ``make htmldocs`` or
-``make pdfdocs``.  The formatted documentation can also be read online at:
-
-    https://www.kernel.org/doc/html/latest/
-
-There are various text files in the Documentation/ subdirectory,
-several of them using the Restructured Text markup notation.
-See Documentation/00-INDEX for a list of what is contained in each file.
-
-Please read the Documentation/process/changes.rst file, as it contains the
-requirements for building and running the kernel, and information about
-the problems which may result by upgrading your kernel.
+A licença do kernel está em [COPYING](COPYING). A documentação está em
+[Documentation](Documentation/).
