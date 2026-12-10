@@ -1,0 +1,69 @@
+name: Build r8s 5.15
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - r8s-5.15
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-r8s:
+    name: Build r8s (Exynos 990, 5.15)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            git device-tree-compiler lz4 xz-utils zlib1g-dev gcc g++ python3 python-is-python3 \
+            p7zip-full android-sdk-libsparse-utils erofs-utils default-jdk gnupg flex bison gperf \
+            build-essential zip curl libc6-dev libncurses-dev libx11-dev libreadline-dev libgl1 \
+            libgl1-mesa-dev bc grep tofrodos python3-markdown libxml2-utils xsltproc libtinfo6 \
+            make cpio kmod openssl libelf-dev pahole libssl-dev libarchive-tools zstd rsync \
+            --fix-missing
+
+      - name: Setup Clang r450784d
+        run: |
+          git clone --depth=1 https://github.com/TheBizarreAbhishek/clang-r450784d.git "$HOME/clang-r450784d"
+          echo "$HOME/clang-r450784d/bin" >> "$GITHUB_PATH"
+          "$HOME/clang-r450784d/bin/clang" --version
+
+      - name: Build r8s
+        run: |
+          chmod +x build.sh toolchain/mkbootimg toolchain/mkdtimg
+          ./build.sh -m r8s -k n -j"$(nproc)"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8s-5.15-${{ github.run_id }}
+          path: |
+            build/out/r8s
+            out/.config
+          if-no-files-found: warn
+          retention-days: 14

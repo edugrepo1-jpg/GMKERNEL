@@ -1,0 +1,6 @@
+config TOUCHSCREEN_SEC_TS_Y79A
+	bool "Samsung SEC_TS Y79A touchscreen (Exynos 990 x1s/y2s/z3s, 4.19 driver)"
+	depends on I2C && SOC_EXYNOS9830
+	help
+	  Touch controller of the Galaxy S20 series, with the 4.19 sec_cmd and
+	  TCLM support it was written against.

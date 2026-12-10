@@ -1,0 +1,5 @@
+# Modules first-stage init loads on r8s, in order. Dependencies are resolved
+# from modules.dep and packed automatically. Keep this list limited to drivers
+# that have been checked against the Exynos 990; many =m drivers in this tree
+# are for s5e8835 hardware.
+zram
