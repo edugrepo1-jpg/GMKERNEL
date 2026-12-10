@@ -2119,7 +2119,7 @@ static void esd_timer_start(u16 sec, struct zt_ts_info *info)
 	mutex_lock(&info->lock);
 	if (info->p_esd_timeout_tmr != NULL)
 #ifdef CONFIG_SMP
-		del_singleshot_timer_sync(info->p_esd_timeout_tmr);
+		del_timer_sync(info->p_esd_timeout_tmr);
 #else
 		del_timer(info->p_esd_timeout_tmr);
 #endif
@@ -2136,7 +2136,7 @@ static void esd_timer_stop(struct zt_ts_info *info)
 	mutex_lock(&info->lock);
 	if (info->p_esd_timeout_tmr)
 #ifdef CONFIG_SMP
-		del_singleshot_timer_sync(info->p_esd_timeout_tmr);
+		del_timer_sync(info->p_esd_timeout_tmr);
 #else
 		del_timer(info->p_esd_timeout_tmr);
 #endif
