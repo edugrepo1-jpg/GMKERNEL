@@ -277,4 +277,7 @@ obj-$(CONFIG_MFD_ATC260X_I2C)	+= atc260x-i2c.o
 obj-$(CONFIG_MFD_RSMU_I2C)	+= rsmu_i2c.o rsmu_core.o
 obj-$(CONFIG_MFD_RSMU_SPI)	+= rsmu_spi.o rsmu_core.o
 
+obj-$(CONFIG_MFD_S2MPS19)	+= s2mps19_core.o s2mps19_irq.o
+obj-$(CONFIG_MFD_S2MPS22)	+= s2mps22_core.o s2mps22_irq.o
+
 obj-$(CONFIG_MFD_SAMSUNG_PMIC)	+= samsung/pmic/

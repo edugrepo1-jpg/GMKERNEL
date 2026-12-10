@@ -1423,6 +1423,22 @@ config REGULATOR_QCOM_LABIBB
 	  boost regulator and IBB can be used as a negative boost regulator
 	  for LCD display panel.
 
+config REGULATOR_S2MPS19
+	tristate "Samsung S2MPS19 voltage regulator"
+	depends on MFD_S2MPS19
+	help
+	 This driver supports a Samsung S2MPS19 voltage output regulator
+	 via I2C bus. S2MPS19 is comprised of high efficient Buck converters
+	 including Dual-Phase Buck converter, Buck-Boost converter, various LDOs.
+
+config REGULATOR_S2MPS22
+	tristate "Samsung S2MPS22 voltage regulator"
+	depends on MFD_S2MPS22
+	help
+	 This driver supports a Samsung S2MPS22 voltage output regulator
+	 via I2C bus. S2MPS22 is comprised of high efficient Buck converters
+	 including Dual-Phase Buck converter, Buck-Boost converter, various LDOs.
+
 source "drivers/regulator/samsung/pmic/Kconfig"
 endif
 

@@ -171,6 +171,8 @@ obj-$(CONFIG_REGULATOR_WM831X) += wm831x-ldo.o
 obj-$(CONFIG_REGULATOR_WM8350) += wm8350-regulator.o
 obj-$(CONFIG_REGULATOR_WM8400) += wm8400-regulator.o
 obj-$(CONFIG_REGULATOR_WM8994) += wm8994-regulator.o
+obj-$(CONFIG_REGULATOR_S2MPS19) += s2mps19_regulator.o s2mps19_powermeter.o
+obj-$(CONFIG_REGULATOR_S2MPS22) += s2mps22_regulator.o s2mps22_powermeter.o
 obj-$(CONFIG_DRV_SAMSUNG_PMIC) += samsung/pmic/
 
 ccflags-$(CONFIG_REGULATOR_DEBUG) += -DDEBUG
