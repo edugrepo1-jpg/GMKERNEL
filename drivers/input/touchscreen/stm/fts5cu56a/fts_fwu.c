@@ -9,9 +9,22 @@
 #include <linux/uaccess.h>
 #include <linux/interrupt.h>
 #include <linux/gpio.h>
+#include <linux/fs.h>
 
 #include "fts_ts.h"
 #include <linux/spu-verify.h>
+
+/*
+ * This tree does not build drivers/spu_verify (the 4.19 kernel had it).
+ * Provide the same weak fallback used by the other SEC touch drivers so
+ * signed /spu firmware updates are refused instead of installing
+ * unverified firmware.
+ */
+long __weak spu_firmware_signature_verify(const char *fw_name,
+					  const u8 *fw_data, const long fw_size)
+{
+	return -EOPNOTSUPP;
+}
 
 #define FTS_DEFAULT_UMS_FW "/sdcard/Firmware/TSP/stm.fw"
 #define FTS_DEFAULT_SPU_FW "/spu/TSP/ffu_tsp.fw"
@@ -871,15 +884,11 @@ done:
 static int fts_load_fw_from_ums(struct fts_ts_info *info, int type)
 {
 	struct file *fp;
-	mm_segment_t old_fs;
 	long fw_size, nread;
 	int error = 0;
 	int spu_ret = 0;
 	int ori_size = 0;
 	char file_path[100];
-
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
 
 	switch (type) {
 	case TSP_TYPE_EXTERNAL_FW:
@@ -902,7 +911,7 @@ static int fts_load_fw_from_ums(struct fts_ts_info *info, int type)
 		goto open_err;
 	}
 
-	fw_size = fp->f_path.dentry->d_inode->i_size;
+	fw_size = i_size_read(file_inode(fp));
 
 	if (fw_size > 0) {
 		u8 *fw_data;
@@ -914,8 +923,7 @@ static int fts_load_fw_from_ums(struct fts_ts_info *info, int type)
 			goto alloc_err;
 		}
 
-		nread = vfs_read(fp, (char __user *)fw_data,
-				fw_size, &fp->f_pos);
+		nread = kernel_read(fp, fw_data, fw_size, &fp->f_pos);
 
 		input_info(true, &info->client->dev,
 				"%s: start, file path %s, size %ld Bytes\n",
@@ -1004,7 +1012,6 @@ alloc_err:
 	filp_close(fp, NULL);
 
 open_err:
-	set_fs(old_fs);
 	return error;
 }
 
@@ -1039,7 +1046,9 @@ int fts_fw_update_on_hidden_menu(struct fts_ts_info *info, int update_type)
 		break;
 	}
 
+#ifdef FTS_SUPPORT_SPONGELIB
 	fts_check_custom_library(info);
+#endif
 
 	return retval;
 }

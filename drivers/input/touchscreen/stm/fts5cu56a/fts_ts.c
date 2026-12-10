@@ -2465,7 +2465,8 @@ static int fts_power_ctrl(void *data, bool on)
 			retval = regulator_disable(info->regulator_avdd);
 			if (retval) {
 				input_err(true, dev, "%s: Failed to disable avdd: %d\n", __func__, retval);
-				regulator_enable(info->regulator_dvdd);
+				if (regulator_enable(info->regulator_dvdd))
+					input_err(true, dev, "%s: Failed to re-enable dvdd\n", __func__);
 				goto out;
 			}
 		} else {
@@ -3844,7 +3845,7 @@ static void fts_read_info_work(struct work_struct *work)
 {
 	struct fts_ts_info *info = container_of(work, struct fts_ts_info,
 			work_read_info.work);
-#ifdef SEC_TSP_FACTORY_TEST
+#if defined(SEC_TSP_FACTORY_TEST) || defined(TCLM_CONCEPT)
 	int ret;
 #endif
 
