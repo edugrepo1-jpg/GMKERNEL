@@ -379,19 +379,6 @@ struct reg_ioctl {
 #define	ZT_EDGE_GRIP_LAND_SIDE_WIDTH			0x0048
 #define	ZT_EDGE_GRIP_LAND_TOP_BOT_WIDTH			0x0049
 
-enum grip_write_mode {
-	G_NONE				= 0,
-	G_SET_EDGE_HANDLER		= 1,
-	G_SET_EDGE_ZONE			= 2,
-	G_SET_NORMAL_MODE		= 4,
-	G_SET_LANDSCAPE_MODE	= 8,
-	G_CLR_LANDSCAPE_MODE	= 16,
-};
-enum grip_set_data {
-	ONLY_EDGE_HANDLER		= 0,
-	GRIP_ALL_DATA			= 1,
-};
-
 #define ZT_RESOLUTION_EXPANDER			0x0186
 #define ZT_MUTUAL_AMP_V_SEL			0x02F9
 #define ZT_SX_AMP_V_SEL				0x02DF
@@ -546,16 +533,10 @@ enum zt_cover_id {
 
 #define TOUCH_PRINT_INFO_DWORK_TIME 30000 /* 30 secs */
 
-typedef enum {
-	SPONGE_EVENT_TYPE_SPAY			= 0x04,
-	SPONGE_EVENT_TYPE_SINGLE_TAP		= 0x08,
-	SPONGE_EVENT_TYPE_AOD_PRESS		= 0x09,
-	SPONGE_EVENT_TYPE_AOD_LONGPRESS		= 0x0A,
-	SPONGE_EVENT_TYPE_AOD_DOUBLETAB		= 0x0B,
-	SPONGE_EVENT_TYPE_FOD_PRESS			= 0x0F,
-	SPONGE_EVENT_TYPE_FOD_RELEASE		= 0x10,
-	SPONGE_EVENT_TYPE_FOD_OUT			= 0x11,
-} SPONGE_EVENT_TYPE;
+/*
+ * SPONGE_EVENT_TYPE (and the grip enums above) are defined by the SEC
+ * input header included at the top of this file; do not redefine them.
+ */
 
 /* Touch Screen */
 #define TSP_CMD_STR_LEN			32

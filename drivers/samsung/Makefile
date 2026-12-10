@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0
 
+# Global boot parameters shared by battery, charger and touch drivers.
+# sec_mparam.c was left out of this Makefile, but drivers in this tree
+# (touch, typec, pdic) reference lpcharge/factory_mode, so it must be
+# built to provide those symbols.
+obj-y				+= sec_mparam.o
+
 obj-$(CONFIG_SEC_MISC)		+= misc/
 obj-$(CONFIG_SEC_PM)		+= pm/
 
