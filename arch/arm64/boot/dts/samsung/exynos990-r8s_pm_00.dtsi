@@ -55,6 +55,12 @@
 	#address-cells = <1>;
 	#size-cells = <0>;
 	status = "okay";
+	/*
+	 * 5.15 no longer ships the SPEEDY controller driver. All PMIC
+	 * register accesses are routed through ACPM, so the generic no-op
+	 * ACPM i2c adapter is enough to instantiate the s2mps19mfd client.
+	 */
+	compatible = "samsung,exynos-acpm-mfd-bus";
 	s2mps19mfd@00 {
 		compatible = "samsung,s2mps19mfd";
 		acpm-ipc-channel = <2>;
@@ -442,6 +448,12 @@
 	#address-cells = <1>;
 	#size-cells = <0>;
 	status = "okay";
+	/*
+	 * 5.15 no longer ships the SPEEDY controller driver. All PMIC
+	 * register accesses are routed through ACPM, so the generic no-op
+	 * ACPM i2c adapter is enough to instantiate the s2mps22mfd client.
+	 */
+	compatible = "samsung,exynos-acpm-mfd-bus";
 	s2mps22mfd@00 {
 		compatible = "samsung,s2mps22mfd";
 		acpm-ipc-channel = <2>;
