@@ -2766,7 +2766,7 @@ static int fts_setup_drv_data(struct i2c_client *client)
 		if (!tdata)
 			return -ENOMEM;
 
-		sec_tclm_parse_dt(client, tdata);
+		sec_tclm_parse_dt(&client->dev, tdata);
 #endif
 	} else {
 		pdata = client->dev.platform_data;
