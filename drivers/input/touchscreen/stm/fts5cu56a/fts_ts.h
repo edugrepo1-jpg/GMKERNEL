@@ -41,12 +41,11 @@
 
 #ifdef CONFIG_INPUT_TOUCHSCREEN_TCLMV2
 /*
- * The public include/linux/input/sec_tclm_v2.h is stale in this tree: its
- * struct sec_tclm_data lacks the SPI fields and uses the old i2c_client
- * parse_dt callback, so it does not match the compiled SEC input framework.
+ * The public include/linux/input/sec_tclm_v2.h is stale in this tree: it
+ * does not match the compiled SEC input framework (drivers/input/sec_input).
  * Use the authoritative private header.
  */
-#include "../../sec_input/sec_tclm_v2.h"
+#include "../../../sec_input/sec_tclm_v2.h"
 #define TCLM_CONCEPT
 #endif
 
@@ -1056,9 +1055,9 @@ int fts_set_fod_rect(struct fts_ts_info *info);
 //static ssize_t fts_get_cmoffset_dump(struct fts_ts_info *info, char *buf, u8 position);
 
 #ifdef TCLM_CONCEPT
-int fts_tclm_data_read(struct i2c_client *client, int address);
-int fts_tclm_data_write(struct i2c_client *client, int address);
-int fts_tclm_execute_force_calibration(struct i2c_client *client, int cal_mode);
+int fts_tclm_data_read(struct device *dev, int address);
+int fts_tclm_data_write(struct device *dev, int address);
+int fts_tclm_execute_force_calibration(struct device *dev, int cal_mode);
 #endif
 int set_nvm_data(struct fts_ts_info *info, u8 type, u8 *buf);
 int get_nvm_data(struct fts_ts_info *info, int type, u8 *nvdata);

@@ -551,8 +551,9 @@ static void fts_set_factory_history_data(struct fts_ts_info *info, u8 level)
 }
 
 #ifdef TCLM_CONCEPT
-int fts_tclm_execute_force_calibration(struct i2c_client *client, int cal_mode)
+int fts_tclm_execute_force_calibration(struct device *dev, int cal_mode)
 {
+	struct i2c_client *client = to_i2c_client(dev);
 	struct fts_ts_info *info = (struct fts_ts_info *)i2c_get_clientdata(client);
 
 	return fts_execute_autotune(info, true);
@@ -591,7 +592,7 @@ int fts_execute_autotune(struct fts_ts_info *info, bool IsSaving)
 			info->tdata->nvdata.cal_fail_falg = SEC_CAL_PASS;
 			info->is_cal_done = true;
 		}
-		info->tdata->tclm_write(info->tdata->client, SEC_TCLM_NVM_ALL_DATA);
+		info->tdata->tclm_write(info->tdata->dev, SEC_TCLM_NVM_ALL_DATA);
 		/* interrupt is enabled by tclm write */
 		fts_interrupt_set(info, INT_DISABLE);
 #endif
@@ -792,7 +793,7 @@ int fts_fw_update_on_probe(struct fts_ts_info *info)
 		goto done;
 
 #ifdef TCLM_CONCEPT
-	ret = info->tdata->tclm_read(info->tdata->client, SEC_TCLM_NVM_ALL_DATA);
+	ret = info->tdata->tclm_read(info->tdata->dev, SEC_TCLM_NVM_ALL_DATA);
 	if (ret < 0) {
 		input_info(true, &info->client->dev, "%s: SEC_TCLM_NVM_ALL_DATA i2c read fail", __func__);
 		goto done;

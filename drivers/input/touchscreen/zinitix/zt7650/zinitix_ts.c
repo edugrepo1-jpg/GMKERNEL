@@ -35,9 +35,10 @@
  * The public include/linux/input/sec_cmd.h is stale in this tree: its
  * struct sec_cmd_data lacks the wait fields the in-tree implementation
  * uses. Include the authoritative private header from the SEC input
- * framework, which also brings sec_tclm_v2 and the input_* log macros.
+ * framework (drivers/input/sec_input), which also brings sec_tclm_v2 and
+ * the input_* log macros.
  */
-#include "../../sec_input/sec_input.h"
+#include "../../../sec_input/sec_input.h"
 #include <linux/of_gpio.h>
 #include <linux/firmware.h>
 #include <linux/vmalloc.h>
@@ -6329,8 +6330,9 @@ fail_ium_random_write:
 	return -1;
 }
 
-int zt_tclm_data_read(struct i2c_client *client, int address)
+int zt_tclm_data_read(struct device *dev, int address)
 {
+	struct i2c_client *client = to_i2c_client(dev);
 	struct zt_ts_info *info = i2c_get_clientdata(client);
 	int i, ret = 0;
 	u8 nbuff[ZT_TS_NVM_OFFSET_LENGTH];
@@ -6371,8 +6373,9 @@ int zt_tclm_data_read(struct i2c_client *client, int address)
 	}
 }
 
-int zt_tclm_data_write(struct i2c_client *client, int address)
+int zt_tclm_data_write(struct device *dev, int address)
 {
+	struct i2c_client *client = to_i2c_client(dev);
 	struct zt_ts_info *info = i2c_get_clientdata(client);
 	int i, ret = 1;
 	u8 nbuff[ZT_TS_NVM_OFFSET_LENGTH];
@@ -6761,8 +6764,9 @@ static void clear_reference_data(void *device_data)
 	return;
 }
 
-int zt_tclm_execute_force_calibration(struct i2c_client *client, int cal_mode)
+int zt_tclm_execute_force_calibration(struct device *dev, int cal_mode)
 {
+	struct i2c_client *client = to_i2c_client(dev);
 	struct zt_ts_info *info = i2c_get_clientdata(client);
 
 	if (ts_hw_calibration(info) == false)
@@ -9901,7 +9905,7 @@ static int zt_ts_probe(struct i2c_client *client,
 
 #ifdef TCLM_CONCEPT
 	sec_tclm_initialize(info->tdata);
-	info->tdata->client = info->client;
+	info->tdata->dev = &info->client->dev;
 	info->tdata->tclm_read = zt_tclm_data_read;
 	info->tdata->tclm_write = zt_tclm_data_write;
 	info->tdata->tclm_execute_force_calibration = zt_tclm_execute_force_calibration;

@@ -165,8 +165,9 @@ static int get_nvm_data_by_size(struct fts_ts_info *info, u8 offset,
 	return ret;
 }
 
-int fts_tclm_data_read(struct i2c_client *client, int address)
+int fts_tclm_data_read(struct device *dev, int address)
 {
+	struct i2c_client *client = to_i2c_client(dev);
 	struct fts_ts_info *info = i2c_get_clientdata(client);
 	int ret = 0;
 	int i = 0;
@@ -216,8 +217,9 @@ int fts_tclm_data_read(struct i2c_client *client, int address)
 	}
 }
 
-int fts_tclm_data_write(struct i2c_client *client, int address)
+int fts_tclm_data_write(struct device *dev, int address)
 {
+	struct i2c_client *client = to_i2c_client(dev);
 	struct fts_ts_info *info = i2c_get_clientdata(client);
 	int ret = 1;
 	int i = 0;

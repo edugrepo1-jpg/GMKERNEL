@@ -2828,7 +2828,7 @@ static int fts_setup_drv_data(struct i2c_client *client)
 
 #ifdef TCLM_CONCEPT
 	sec_tclm_initialize(info->tdata);
-	info->tdata->client = info->client;
+	info->tdata->dev = &info->client->dev;
 	info->tdata->tclm_read = fts_tclm_data_read;
 	info->tdata->tclm_write = fts_tclm_data_write;
 	info->tdata->tclm_execute_force_calibration = fts_tclm_execute_force_calibration;

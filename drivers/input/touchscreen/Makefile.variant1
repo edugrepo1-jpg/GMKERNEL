@@ -2,7 +2,11 @@
 
 obj-y   += stm/fts5cu56a/
 
-obj-y   += sec_input/
+# The SEC input framework is built from drivers/input/sec_input (sourced
+# by drivers/Makefile and drivers/Kconfig). Do not build the duplicate
+# copy under drivers/input/touchscreen/sec_input: it defines the same
+# symbols and would break the link.
+# obj-y   += sec_input/
 
 obj-$(CONFIG_TOUCHSCREEN_ZINITIX_ZT7650) += zinitix/zt7650/
 

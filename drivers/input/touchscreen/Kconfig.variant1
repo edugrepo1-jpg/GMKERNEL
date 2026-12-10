@@ -2,7 +2,9 @@
 
 source "drivers/input/touchscreen/stm/fts5cu56a/Kconfig"
 
-source "drivers/input/touchscreen/sec_input/Kconfig"
+# INPUT_SEC_INPUT, INPUT_TOUCHSCREEN_TCLMV2, INPUT_SEC_NOTIFIER, etc. are
+# defined by drivers/input/sec_input/Kconfig, sourced from drivers/Kconfig.
+# source "drivers/input/touchscreen/sec_input/Kconfig"
 
 source "drivers/input/touchscreen/zinitix/zt7650/Kconfig"
 
