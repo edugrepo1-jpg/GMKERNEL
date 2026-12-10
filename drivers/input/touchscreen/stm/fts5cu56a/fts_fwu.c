@@ -615,8 +615,10 @@ int fts_execute_autotune(struct fts_ts_info *info, bool IsSaving)
 
 	/* block on winner model / use other tablet models */
 	fts_set_factory_history_data(info, info->factory_position);
+#ifdef SEC_TSP_FACTORY_TEST
 	if (IsSaving == true)
 		fts_panel_ito_test(info, SAVE_MISCAL_REF_RAW);
+#endif
 
 ERROR:
 
@@ -625,7 +627,9 @@ ERROR:
 
 	fts_set_scanmode(info, info->scan_mode);
 
+#ifdef SEC_TSP_FACTORY_TEST
 	fts_checking_miscal(info);	//temp
+#endif
 
 	return rc;
 }
