@@ -9320,9 +9320,8 @@ static int zt_ts_parse_dt(struct device_node *np,
 	return 0;
 }
 
-static void sec_tclm_parse_dt(struct i2c_client *client, struct sec_tclm_data *tdata)
+static void zt_sec_tclm_parse_dt(struct device *dev, struct sec_tclm_data *tdata)
 {
-	struct device *dev = &client->dev;
 	struct device_node *np = dev->of_node;
 
 	if (of_property_read_u32(np, "zinitix,tclm_level", &tdata->tclm_level) < 0) {
@@ -9335,7 +9334,7 @@ static void sec_tclm_parse_dt(struct i2c_client *client, struct sec_tclm_data *t
 		input_err(true, dev, "%s: Failed to get afe_base property\n", __func__);
 	}
 
-	input_err(true, &client->dev, "%s: tclm_level %d, afe_base %04X\n", __func__, tdata->tclm_level, tdata->afe_base);
+	input_err(true, dev, "%s: tclm_level %d, afe_base %04X\n", __func__, tdata->tclm_level, tdata->afe_base);
 
 }
 #endif
@@ -9872,7 +9871,7 @@ static int zt_ts_probe(struct i2c_client *client,
 		if (!tdata)
 			goto error_allocate_tdata;
 
-		sec_tclm_parse_dt(client, tdata);
+		zt_sec_tclm_parse_dt(&client->dev, tdata);
 
 		ret = zinitix_init_gpio(pdata);
 		if (ret < 0)
