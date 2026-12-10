@@ -55,7 +55,8 @@ jobs:
       - name: Build r8s
         run: |
           chmod +x build.sh toolchain/mkbootimg toolchain/mkdtimg
-          ./build.sh -m r8s -k n -j"$(nproc)"
+          # build.sh expects the job count as a separate argument (-j <count>).
+          ./build.sh -m r8s -k n -j "$(nproc --all)"
 
       - name: Upload artifacts
         if: always()
