@@ -40,7 +40,13 @@
 #define CONFIG_GLOVE_TOUCH
 
 #ifdef CONFIG_INPUT_TOUCHSCREEN_TCLMV2
-#include <linux/input/sec_tclm_v2.h>
+/*
+ * The public include/linux/input/sec_tclm_v2.h is stale in this tree: its
+ * struct sec_tclm_data lacks the SPI fields and uses the old i2c_client
+ * parse_dt callback, so it does not match the compiled SEC input framework.
+ * Use the authoritative private header.
+ */
+#include "../../sec_input/sec_tclm_v2.h"
 #define TCLM_CONCEPT
 #endif
 

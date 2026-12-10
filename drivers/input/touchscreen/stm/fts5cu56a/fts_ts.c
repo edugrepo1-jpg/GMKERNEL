@@ -2713,9 +2713,8 @@ static int fts_parse_dt(struct i2c_client *client)
 }
 
 #ifdef TCLM_CONCEPT
-static void sec_tclm_parse_dt(struct i2c_client *client, struct sec_tclm_data *tdata)
+static void sec_tclm_parse_dt(struct device *dev, struct sec_tclm_data *tdata)
 {
-	struct device *dev = &client->dev;
 	struct device_node *np = dev->of_node;
 
 	if (of_property_read_u32(np, "stm,tclm_level", &tdata->tclm_level) < 0) {
@@ -2730,7 +2729,7 @@ static void sec_tclm_parse_dt(struct i2c_client *client, struct sec_tclm_data *t
 
 	tdata->support_tclm_test = of_property_read_bool(np, "support_tclm_test");
 
-	input_err(true, &client->dev, "%s: tclm_level %d, sec_afe_base %04X\n", __func__, tdata->tclm_level, tdata->afe_base);
+	input_err(true, dev, "%s: tclm_level %d, sec_afe_base %04X\n", __func__, tdata->tclm_level, tdata->afe_base);
 }
 #endif
 
@@ -4041,7 +4040,7 @@ void fts_set_utc_sponge(struct fts_ts_info *info)
 	struct timespec64 current_time;
 	u8 data[4];
 
-	do_gettimeofday(&current_time);
+	ktime_get_real_ts64(&current_time);
 	data[0] = (u8)(current_time.tv_sec >> 0 & 0xFF);
 	data[1] = (u8)(current_time.tv_sec >> 8 & 0xFF);
 	data[2] = (u8)(current_time.tv_sec >> 16 & 0xFF);
