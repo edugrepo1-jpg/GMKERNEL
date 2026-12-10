@@ -32,6 +32,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          # drivers/kernelsu is a symlink to ../KernelSU-Next/kernel and
+          # drivers/Kconfig sources drivers/kernelsu/Kconfig unconditionally,
+          # so the submodule must be present even for a KSU-less build.
+          submodules: true
 
       - name: Install build dependencies
         env:
