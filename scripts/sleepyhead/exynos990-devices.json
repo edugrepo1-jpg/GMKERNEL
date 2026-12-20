@@ -55,11 +55,10 @@
     "family": "y2s",
     "model": "SM-G985F",
     "dtb": "exynos990-y2slte.dtb",
+    "ufs_node": "/ufs@13100000",
     "boot_board": "SRPSJ28A018KU",
-    "requires_memory_handoff": true,
     "dtbo_layout": [
-      ["samsung,Y2SLTE EUR OPEN 00", 0, 335544320],
-      ["samsung,Y2SLTE EUR OPEN 21", 352321536, 4278190080]
+      ["samsung,Y2SLTE mainline", 0, 4278190080]
     ]
   },
   "z3s": {

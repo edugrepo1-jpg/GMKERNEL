@@ -149,7 +149,7 @@ fi
     cpio --null --reproducible -o -H newc -R 0:0 | gzip -n) > "$RAMDISK"
 
 CMDLINE='androidboot.hardware=exynos990 androidboot.boot_devices=13100000.ufs loop.max_part=7 ignore_loglevel'
-if [[ $MODEL == x1slte ]]; then
+if [[ $MODEL == x1slte || $MODEL == y2slte ]]; then
     CMDLINE+=' initcall_debug log_buf_len=2M'
 fi
 
