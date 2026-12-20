@@ -3698,6 +3698,7 @@ static int decon_set_vrr(struct decon_device *decon,
 	} else if (!of_machine_is_compatible("samsung,x1slte") &&
 		   /* same S6E3HAB modes as the x1slte */
 		   !of_machine_is_compatible("samsung,y2slte") &&
+		   !of_machine_is_compatible("samsung,z3s") &&
 		   (vrr_config->fps > 60 || vrr_config->mode == WIN_VRR_HS_MODE)) {
 		/* Other boards still need the 60NS bring-up workaround. */
 		vrr_config->fps = 60;

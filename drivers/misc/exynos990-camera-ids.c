@@ -22,6 +22,14 @@ static const struct exynos990_camera_ids x1slte_ids = {
 	.front = 38,	/* S5K3J1 */
 };
 
+/* stock exynos9830-z3s_camera.dtsi; its IMX518 ToF (122) is not exposed */
+static const struct exynos990_camera_ids z3s_ids = {
+	.rear = 56,	/* S5KHM1 */
+	.rear2 = 117,	/* IMX586 */
+	.rear3 = 36,	/* S5K2L3 */
+	.front = 55,	/* S5KGH1 */
+};
+
 static const struct exynos990_camera_ids r8s_ids = {
 	.rear = 52,	/* S5K2LD */
 	.rear2 = 217,	/* HI847 */
@@ -71,6 +79,8 @@ static int __init exynos990_camera_ids_init(void)
 	else if (of_machine_is_compatible("samsung,x1slte") ||
 		 of_machine_is_compatible("samsung,y2slte"))
 		camera_ids = &x1slte_ids;
+	else if (of_machine_is_compatible("samsung,z3s"))
+		camera_ids = &z3s_ids;
 	else
 		return 0;
 
