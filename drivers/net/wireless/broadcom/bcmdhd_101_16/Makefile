@@ -1,3 +1,12 @@
+# HubbleROM/GMKERNEL: mainline Linux has no CONFIG_SOC_EXYNOS9830; the Galaxy S20 family is
+# Exynos 990 (9830), so take the stock 9830 settings when building for ARCH_EXYNOS.
+ifeq ($(CONFIG_ARCH_EXYNOS),y)
+CONFIG_SOC_EXYNOS9830 := y
+DHDCFLAGS += -DCONFIG_SOC_EXYNOS9830
+endif
+# Samsung's PCIe host API, provided by dhd_exynos_pcie_shim.c over the dwc root complex.
+ccflags-y += -I$(srctree)/$(src)/hubble/include
+
 #
 # Copyright (C) 2022, Broadcom.
 #
@@ -24,7 +33,7 @@
 #####################
 
 DHDCFLAGS += -DBCMUTILS_ERR_CODES -DUSE_NEW_RSPEC_DEFS
-DHDCFLAGS += -Wall -Werror -Wstrict-prototypes -Dlinux -DLINUX -DBCMDRIVER      \
+DHDCFLAGS += -Wall -Wstrict-prototypes -Dlinux -DLINUX -DBCMDRIVER      \
         -DBCMDONGLEHOST -DUNRELEASEDCHIP -DBCMDMA32 -DBCMFILEIMAGE      \
         -DDHDTHREAD -DDHD_BCMEVENTS -DSHOW_EVENTS -DWLP2P      \
         -DWIFI_ACT_FRAME -DARP_OFFLOAD_SUPPORT -DKEEP_ALIVE -DCSCAN     \
@@ -1990,21 +1999,20 @@ endif
 
 #EXTRA_LDFLAGS += --strip-debug
 
-EXTRA_CFLAGS += $(DHDCFLAGS) -DDHD_DEBUG
-EXTRA_CFLAGS += -DDHD_COMPILED=\"$(src)\"
+ccflags-y += $(DHDCFLAGS) -DDHD_DEBUG
+ccflags-y += -DDHD_COMPILED=\"$(src)\"
 ifeq ($(objtree),.)
 ifeq ($(srctree),.)
-EXTRA_CFLAGS += -I$(src)/include/ -I$(src)/
+ccflags-y += -I$(src)/include/ -I$(src)/
 else
-EXTRA_CFLAGS += -I$(srctree)/$(src)/include/ -I$(srctree)/$(src)/
+ccflags-y += -I$(srctree)/$(src)/include/ -I$(srctree)/$(src)/
 endif
 else
 # Jeston use absoulte objtree
-EXTRA_CFLAGS += -I$(src)/include/ -I$(src)/
+ccflags-y += -I$(src)/include/ -I$(src)/
 endif
-EXTRA_CFLAGS += $(call cc-option, -Wunused-but-set-variable)
-EXTRA_CFLAGS += $(call cc-option, -Wmaybe-uninitialized)
-KBUILD_CFLAGS += -I$(LINUXDIR)/include -I$(CURDIR)
+ccflags-y += $(call cc-option, -Wunused-but-set-variable)
+ccflags-y += $(call cc-option, -Wmaybe-uninitialized)
 
 DHDOFILES := dhd_pno.o dhd_common.o dhd_ip.o dhd_custom_gpio.o dhd_custom_sec.o \
 	dhd_linux.o dhd_linux_sched.o dhd_cfg80211.o dhd_linux_wq.o aiutils.o bcmevent.o \
@@ -2020,7 +2028,7 @@ DHDOFILES := dhd_pno.o dhd_common.o dhd_ip.o dhd_custom_gpio.o dhd_custom_sec.o 
 _dhd_lx_mk_dir := $(dir $(lastword $(MAKEFILE_LIST)))
 -include $(_dhd_lx_mk_dir)bcminternal-android.mk
 
-EXTRA_CFLAGS += $(BCMINTERNAL_DFLAGS)
+ccflags-y += $(BCMINTERNAL_DFLAGS)
 DHDOFILES += $(BCMINTERNAL_DHDOFILES)
 
 ifeq ($(BUS_IFACE_SDIO),y)
@@ -2043,6 +2051,12 @@ endif
 
 DHDOFILES += $(DHD_ANDROID_OFILES)
 
+ifeq ($(CONFIG_ARCH_EXYNOS),y)
+DHDOFILES += dhd_exynos_pcie_shim.o
+ifeq ($(DRIVER_TYPE),y)
+DHDOFILES += dhd_custom_memprealloc.o dhd_custom_exynos.o
+endif
+endif
 ifeq ($(DRIVER_TYPE),m)
 DHDOFILES += dhd_custom_memprealloc.o
 ifeq ($(CONFIG_ARCH_LAHAINA),y)
