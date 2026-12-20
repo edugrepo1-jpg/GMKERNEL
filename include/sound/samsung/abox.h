@@ -41,6 +41,12 @@ typedef irqreturn_t (*abox_ipc_handler_t)(int ipc_id, void *dev_id,
  */
 typedef abox_ipc_handler_t abox_irq_handler_t;
 
+enum abox_call_event {
+	ABOX_CALL_EVENT_OFF	= 0,
+	ABOX_CALL_EVENT_ON	= 1,
+	ABOX_CALL_EVENT_UNDEF	= 2,
+};
+
 #ifdef CONFIG_SND_SOC_SAMSUNG_ABOX
 /**
  * Check ABOX is on
@@ -239,12 +245,6 @@ extern bool abox_get_call_state(void);
  */
 extern bool abox_pci_doorbell_paddr_set(phys_addr_t addr);
 
-enum abox_call_event {
-	ABOX_CALL_EVENT_OFF	= 0,
-	ABOX_CALL_EVENT_ON	= 1,
-	ABOX_CALL_EVENT_UNDEF	= 2,
-};
-
 extern int register_abox_call_event_notifier(struct notifier_block *nb);
 
 #else /* !CONFIG_SND_SOC_SAMSUNG_ABOX */
@@ -294,7 +294,7 @@ static inline void abox_request_dram_on(struct device *dev, unsigned int id, boo
 }
 
 static inline int abox_iommu_map(struct device *dev, unsigned long iova,
-		phys_addr_t addr, size_t bytes, void *addr)
+		phys_addr_t addr, size_t bytes, void *area)
 {
 	return -ENODEV;
 }
