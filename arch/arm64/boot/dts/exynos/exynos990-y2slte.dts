@@ -1,13 +1,79 @@
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 /*
- * Samsung Galaxy S20+ (y2slte/SM-G985F).
- * Initial board wiring. The bootloader must supply the live memory map.
+ * Samsung Galaxy S20+ (y2slte/SM-G985F) device tree source.
+ *
+ * The S20+ LTE shares the S20 LTE board (exynos990-hubble-lte-common.dtsi);
+ * the stock 4.19 trees differ only in the values set here: the hubble2
+ * S6E3HAB panel tables and size, the touch firmware, the battery and its
+ * NTC tables (exynos990-y2s_common.dtsi, exynos9830-hubbley2_input_common.dtsi,
+ * battery_data_hubbley2_17.dtsi).
+ *
+ * Not verified on hardware: the memory map and carve-outs are the x1slte ones
+ * (same 8 GB, same firmware). Compare them with the y2slte's own
+ * /sys/firmware/fdt from TWRP before trusting a boot.
  */
 
 /dts-v1/;
-#include "exynos990-hubble-canvas-common.dtsi"
+#include "exynos990-hubble-lte-common.dtsi"
 
 / {
 	model = "Samsung Galaxy S20+";
 	compatible = "samsung,y2slte", "samsung,exynos990";
+};
+
+/* S6E3HAB 1440x3200 Y2 panel: same LUT as X1, hubble2 init/dimming tables. */
+&s6e3hab {
+	size = <69 154>;
+};
+
+&{/panel_drv@0/panel-lookup} {
+	panel-name =
+		/* OSC:96.5MHz */
+		"s6e3hab_hubble2_a3_s0_preliminary_osc_96_5m",
+		"s6e3hab_hubble2_a3_s0_default_osc_96_5m",
+		"s6e3hab_hubble2_a3_s0_default_osc_96_5m_rev03",
+		/* OSC:86.4MHz */
+		"s6e3hab_hubble2_a3_s0_preliminary",
+		"s6e3hab_hubble2_a3_s0_default",
+		"s6e3hab_hubble2_a3_s0_default_rev03";
+};
+
+/* SEC_TS Y79A on hsi2c_15, as on the x1slte */
+&{/soc@0/usi@108d00c0/i2c@108d0000/touchscreen@48} {
+	sec,firmware_name = "tsp_sec/y79a_y2.bin";
+};
+
+/* battery_data_hubbley2_17: 4500 mAh, 4.38 V float. */
+&battery {
+	charge-full-design-microamp-hours = <4500000>;
+};
+
+&battery_ntc {
+	temperature-lookup-table = <
+			(-20000) 3679 (-15000) 3588 (-10000) 3465 (-5000) 3304
+			0 3123 5000 2922 10000 2698 15000 2459
+			20000 2219 25000 1978 30000 1754 35000 1539
+			40000 1340 45000 1162 50000 1033 55000 889
+			60000 763 65000 655 70000 562 75000 483
+			80000 416 85000 360 90000 311>;
+};
+
+&charger_ntc {
+	temperature-lookup-table = <
+			(-20000) 3701 (-15000) 3568 (-10000) 3446 (-5000) 3291
+			0 3103 5000 2895 10000 2665 15000 2428
+			20000 2185 25000 1945 30000 1711 35000 1489
+			40000 1285 45000 1096 50000 935 55000 794
+			60000 667 65000 564 70000 474 75000 398
+			80000 331 85000 276 90000 221>;
+};
+
+&usb_ntc {
+	temperature-lookup-table = <
+			(-20000) 3665 (-15000) 3539 (-10000) 3431 (-5000) 3278
+			0 3100 5000 2913 10000 2692 15000 2470
+			20000 2235 25000 2000 30000 1774 35000 1558
+			40000 1356 45000 1161 50000 1001 55000 859
+			60000 733 65000 624 70000 532 75000 453
+			80000 384 85000 326 90000 268>;
 };
