@@ -43,7 +43,14 @@ jobs:
           artifact="$GITHUB_WORKSPACE/samsung-outer-dt"
           manifest="$GITHUB_WORKSPACE/sleepyhead/scripts/sleepyhead/exynos990-devices.json"
           args=(LLVM=1 LLVM_IAS=1 ARCH=arm64 O=out)
-          targets="$(jq -er 'keys[]' "$manifest")"
+          # Boards whose DTBO layout is a single mainline overlay (x1slte, y2slte)
+          # do not ship Samsung's revision tables, so there is nothing to verify.
+          targets="$(jq -er 'to_entries[]
+            | select(any(.value.dtbo_layout[]; .[0] | endswith(" mainline") | not))
+            | .key' "$manifest")"
+          jq -r 'to_entries[]
+            | select(all(.value.dtbo_layout[]; .[0] | endswith(" mainline")))
+            | "Skipping \(.key): mainline DTBO, no Samsung revision table"' "$manifest"
           while IFS= read -r board; do
             [[ "$board" =~ ^[a-z0-9]+$ ]]
             mkdir -p "$artifact/$board"
