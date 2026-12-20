@@ -67,7 +67,9 @@ static int __init exynos990_camera_ids_init(void)
 
 	if (of_machine_is_compatible("samsung,r8s"))
 		camera_ids = &r8s_ids;
-	else if (of_machine_is_compatible("samsung,x1slte"))
+	/* The y2slte's stock IDs are the x1slte's; its IMX518 ToF (122) is not exposed. */
+	else if (of_machine_is_compatible("samsung,x1slte") ||
+		 of_machine_is_compatible("samsung,y2slte"))
 		camera_ids = &x1slte_ids;
 	else
 		return 0;
