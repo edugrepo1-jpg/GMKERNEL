@@ -65,16 +65,10 @@
     "family": "z3s",
     "model": "SM-G988B",
     "dtb": "exynos990-z3s.dtb",
+    "ufs_node": "/ufs@13100000",
     "boot_board": "SRPSI19B018KU",
-    "requires_memory_handoff": true,
     "dtbo_layout": [
-      ["samsung,Z3S EUR OPEN 16", 268435456, 268435456],
-      ["samsung,Z3S EUR OPEN 17", 285212672, 285212672],
-      ["samsung,Z3S EUR OPEN 18", 301989888, 318767104],
-      ["samsung,Z3S EUR OPEN 20", 335544320, 335544320],
-      ["samsung,Z3S EUR OPEN 21", 352321536, 352321536],
-      ["samsung,Z3S EUR OPEN 22", 369098752, 385875968],
-      ["samsung,Z3S EUR OPEN 24", 402653184, 4278190080]
+      ["samsung,Z3S mainline", 0, 4278190080]
     ]
   },
   "c1s": {

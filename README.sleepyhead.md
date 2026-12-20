@@ -14,7 +14,7 @@ exemplo, usa DTBs distintos para 4G e 5G, com mapas de RAM diferentes.
 | r8s · Galaxy S20 FE | SM-G780F | Presente. Primeiro alvo de boot Android. |
 | x1s · Galaxy S20 | SM-G980F e SM-G981B | Presentes para 4G e 5G. |
 | y2s · Galaxy S20+ | SM-G985F e SM-G986B | Descrições iniciais de placa e UFS. |
-| z3s · Galaxy S20 Ultra | SM-G988B | UFS e geometria inicial do framebuffer, conferidas no [port Debian 6.12](https://github.com/Bentlybro/z3s-mainline-linux/blob/572e7892ff651a50e84b4078f460bc8d6bb20210/kernel/dts/exynos990-z3s.dts). |
+| z3s · Galaxy S20 Ultra | SM-G988B | Placa compartilhada do S20/S20+ (One UI, `exynos990-hubble-lte-common.dtsi`) com os valores do z3s (painel hubble3, toque, bateria, câmeras). Usa só 8 GB de RAM até conferir o mapa do aparelho. Não testado em hardware. |
 | c1s · Galaxy Note20 | SM-N980F e SM-N981B | DT do SM-N981B existente. Descrição inicial para SM-N980F. |
 | c2s · Galaxy Note20 Ultra | SM-N985F e SM-N986B | Descrições iniciais com UFS e geometria de framebuffer do [port experimental do SM-N986B](https://github.com/omnipha/linux-samsung-s20-note20-exynos990/blob/bf0ac55b1284cdd12771e2e18fa101f79615c8da/arch/arm64/boot/dts/exynos/exynos990-c2s.dts). |
 

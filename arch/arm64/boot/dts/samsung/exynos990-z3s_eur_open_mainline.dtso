@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Mainline z3s test overlay. The stock 4.19 overlays reference nodes
+ * absent from the mainline base DTB, so device data stays in the base tree.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "samsung,Z3S mainline", "samsung,EXYNOS990";
+	dtbo-hw_rev = <0>;
+	dtbo-hw_rev_end = <255>;
+	dtbo-rev = <0>;
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ { };
+	};
+};
