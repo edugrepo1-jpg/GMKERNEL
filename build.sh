@@ -157,6 +157,10 @@ RAMDISK_ROOT=$KERNEL_OUT/ramdisk
 rm -rf "$RAMDISK_ROOT"
 mkdir -p "$RAMDISK_ROOT"
 cp -a "$ROOT/build/ramdisk/." "$RAMDISK_ROOT/"
+# Git keeps no empty directories, so a fresh clone has no mount points in
+# build/ramdisk/. Without them first-stage init cannot mount /proc, /sys, /mnt
+# or /debug_ramdisk, exits, and the kernel panics ("Attempted to kill init").
+mkdir -p "$RAMDISK_ROOT"/{debug_ramdisk,dev,metadata,mnt,proc,second_stage_resources,sys,system}
 if [[ -f $RAMDISK_ROOT/fstab.exynos990 ]]; then
     # Do not format or repair partitions during early mainline bring-up.
     sed -i -e 's/,formattable//g' -e 's/,check\(,\|$\)/\1/g' \
