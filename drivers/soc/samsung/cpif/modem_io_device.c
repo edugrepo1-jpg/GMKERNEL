@@ -520,10 +520,12 @@ static int rx_multi_pdp(struct sk_buff *skb)
 		if (!check_gro_support(skb))
 			goto cp_gro_exception;
 
-		ret = napi_gro_receive(napi_get_current(), skb);
-		if (ret == GRO_DROP)
-			mif_err_limited("%s: %s<-%s: ERR! napi_gro_receive\n",
-					ld->name, iod->name, iod->mc->name);
+		/*
+		 * GMKERNEL: mainline has no napi_get_current(), so we cannot tell
+		 * which napi context we run in. Deliver without GRO (correct, a bit
+		 * slower) until the caller passes its napi down.
+		 */
+		goto cp_gro_exception;
 
 		if (ld->gro_flush)
 			ld->gro_flush(ld);

@@ -55,9 +55,6 @@ extern void exynos_pcie_set_ready_cto_recovery(int ch_num);
 /* not used: extern int exynos_pcie_gpio_onoff(int ch_num, int val); */
 /* not used(comment out): extern void exynos_pcie_msi_init_ext(int ch_num); */
 extern int exynos_pcie_rc_set_affinity(int ch_num, int affinity);
-extern int pci_alloc_irq_vectors_affinity(struct pci_dev *dev, unsigned int min_vecs,
-					unsigned int max_vecs, unsigned int flags,
-					const struct irq_affinity *affd);
 
 #define AUTOSUSPEND_TIMEOUT	200
 

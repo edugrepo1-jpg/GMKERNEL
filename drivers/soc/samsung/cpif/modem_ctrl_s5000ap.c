@@ -19,7 +19,7 @@
 #include <linux/platform_device.h>
 #include <linux/delay.h>
 #include <linux/of.h>
-#include <linux/of_gpio.h>
+#include <linux/gpio.h>
 #include <linux/mcu_ipc.h>
 #include <linux/shm_ipc.h>
 #include <linux/smc.h>

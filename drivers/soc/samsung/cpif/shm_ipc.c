@@ -22,7 +22,7 @@
 #include <linux/shm_ipc.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/of_fdt.h>
-#include <linux/debug-snapshot.h>
+
 
 #include "modem_utils.h"
 
@@ -41,7 +41,7 @@ struct cp_reserved_mem {
 static int _rmem_count;
 static struct cp_reserved_mem _cp_rmem[MAX_CP_RMEM];
 
-static int __init cp_rmem_setup(struct reserved_mem *rmem)
+static int __init cp_rmem_setup(unsigned long fdt_node, struct reserved_mem *rmem)
 {
 	const __be32 *prop;
 	int len;
@@ -51,7 +51,7 @@ static int __init cp_rmem_setup(struct reserved_mem *rmem)
 		return -ENOMEM;
 	}
 
-	prop = of_get_flat_dt_prop(rmem->fdt_node, "rmem_index", &len);
+	prop = of_get_flat_dt_prop(fdt_node, "rmem_index", &len);
 	if (!prop) {
 		mif_err("rmem_name is not defined for %s\n", rmem->name);
 		return -ENOENT;
@@ -70,7 +70,10 @@ static int __init cp_rmem_setup(struct reserved_mem *rmem)
 
 	return 0;
 }
-RESERVEDMEM_OF_DECLARE(modem_if, "exynos,modem_if", cp_rmem_setup);
+static const struct reserved_mem_ops cp_rmem_ops = {
+	.node_init = cp_rmem_setup,
+};
+RESERVEDMEM_OF_DECLARE(modem_if, "exynos,modem_if", &cp_rmem_ops);
 
 /*
  * Shared memory
@@ -436,9 +439,8 @@ static int cp_shmem_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int cp_shmem_remove(struct platform_device *pdev)
+static void cp_shmem_remove(struct platform_device *pdev)
 {
-	return 0;
 }
 
 static const struct of_device_id cp_shmem_dt_match[] = {

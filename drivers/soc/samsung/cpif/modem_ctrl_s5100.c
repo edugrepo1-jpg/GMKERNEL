@@ -22,13 +22,12 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/of.h>
-#include <linux/of_gpio.h>
+#include <linux/gpio.h>
 #include <linux/smc.h>
 #include <linux/modem_notifier.h>
 #include <linux/clk.h>
 #include <linux/pci.h>
 #include <linux/regulator/consumer.h>
-#include <soc/samsung/acpm_mfd.h>
 #include <linux/reboot.h>
 #include <linux/suspend.h>
 

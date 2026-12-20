@@ -35,13 +35,13 @@
 #include <linux/gpio.h>
 #include <linux/proc_fs.h>
 #ifdef CONFIG_OF
-#include <linux/of_gpio.h>
+#include <linux/gpio.h>
 #endif
 #include <linux/delay.h>
 #include <linux/wakelock.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of_reserved_mem.h>
-#include <linux/dma-contiguous.h>
+#include <linux/dma-map-ops.h>
 #include <uapi/linux/in.h>
 #include <linux/inet.h>
 #include <net/ipv6.h>
@@ -578,7 +578,7 @@ static int simslot_count(struct seq_file *m, void *v)
 
 static int simslot_count_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, simslot_count, PDE_DATA(inode));
+	return single_open(file, simslot_count, pde_data(inode));
 }
 
 static const struct file_operations simslot_count_fops = {
@@ -868,7 +868,7 @@ static ssize_t upstream_dev_store(struct kobject *kobj,
 	cpif_tethering_upstream_dev_get(upstream_dev_name_orig);
 	mif_info("-- original tethering upstream dev: %s\n", upstream_dev_name_orig);
 
-	strlcpy(input, buf, IFNAMSIZ);
+	strscpy(input, buf, IFNAMSIZ);
 	cpif_tethering_upstream_dev_set(input);
 
 	cpif_tethering_upstream_dev_get(upstream_dev_name_new);

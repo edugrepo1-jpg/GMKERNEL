@@ -155,7 +155,7 @@ struct pktproc_queue {
 	int irq;
 
 	/* NAPI */
-	struct net_device netdev;
+	struct net_device *netdev;
 	struct napi_struct napi;
 
 	/* Statistics */

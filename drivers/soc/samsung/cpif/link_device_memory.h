@@ -123,7 +123,7 @@ enum mem_iface_type {
 
 struct __packed mem_snapshot {
 	/* Timestamp */
-	struct timespec ts;
+	struct timespec64 ts;
 
 	/* Direction (TX or RX) */
 	enum direction dir;
@@ -344,14 +344,14 @@ struct mem_link_device {
 	spinlock_t state_lock;
 	enum link_state state;
 
-	struct net_device dummy_net;
+	struct net_device *dummy_net;
 	struct napi_struct mld_napi;
 	unsigned int rx_int_enable;
 	unsigned int rx_int_count;
 	unsigned int rx_poll_count;
 	unsigned long long rx_int_disabled_time;
 #ifdef CONFIG_MODEM_IF_NET_GRO
-	struct timespec flush_time;
+	struct timespec64 flush_time;
 #endif
 
 	/* Doorbell interrupt value to separate interrupt */

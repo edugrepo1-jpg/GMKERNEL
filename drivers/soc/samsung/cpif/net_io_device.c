@@ -117,12 +117,12 @@ static netdev_tx_t vnet_xmit(struct sk_buff *skb, struct net_device *ndev)
 	unsigned int tailroom;
 	unsigned int tx_bytes;
 #ifdef DEBUG_MODEM_IF
-	struct timespec ts;
+	struct timespec64 ts;
 #endif
 
 #ifdef DEBUG_MODEM_IF
 	/* Record the timestamp */
-	getnstimeofday(&ts);
+	ktime_get_real_ts64(&ts);
 #endif
 
 #if defined(CONFIG_SEC_MODEM_S5000AP) && defined(CONFIG_SEC_MODEM_S5100)
@@ -181,7 +181,7 @@ static netdev_tx_t vnet_xmit(struct sk_buff *skb, struct net_device *ndev)
 
 #ifdef DEBUG_MODEM_IF
 	/* Copy the timestamp to the skb */
-	memcpy(&skbpriv(skb_new)->ts, &ts, sizeof(struct timespec));
+	memcpy(&skbpriv(skb_new)->ts, &ts, sizeof(struct timespec64));
 #endif
 #if defined(DEBUG_MODEM_IF_IODEV_TX) && defined(DEBUG_MODEM_IF_PS_DATA)
 	mif_pkt(iod->ch, "IOD-TX", skb_new);
@@ -275,16 +275,11 @@ drop:
 }
 
 #if defined(CONFIG_MODEM_IF_LEGACY_QOS) || defined(CONFIG_MODEM_IF_QOS)
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0))
 static u16 vnet_select_queue(struct net_device *dev, struct sk_buff *skb,
-		struct net_device *sb_dev, select_queue_fallback_t fallback)
-#else
-static u16 vnet_select_queue(struct net_device *dev, struct sk_buff *skb,
-		void *accel_priv, select_queue_fallback_t fallback)
-#endif
+		struct net_device *sb_dev)
 {
 #if defined(CONFIG_MODEM_IF_QOS)
-	return (skb && skb->priomark == RAW_HPRIO) ? 1 : 0;
+	return (skb && skb->mark == RAW_HPRIO /* GMKERNEL: no Samsung skb->priomark */) ? 1 : 0;
 #elif defined(CONFIG_MODEM_IF_LEGACY_QOS)
 	return ((skb && skb->truesize == 2) || (skb && skb->sk && cpif_qos_get_node(skb->sk->sk_uid.val))) ? 1 : 0;
 #endif

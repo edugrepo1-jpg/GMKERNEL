@@ -33,12 +33,12 @@ int mbim_xmit(struct sk_buff *skb)
 	int i = current_index;
 	bool find_flag = false;
 #ifdef DEBUG_MODEM_IF
-	struct timespec ts;
+	struct timespec64 ts;
 #endif
 
 #ifdef DEBUG_MODEM_IF
 	/* Record the timestamp */
-	getnstimeofday(&ts);
+	ktime_get_real_ts64(&ts);
 #endif
 
 #ifdef CONFIG_NET_SUPPORT_DROPDUMP
@@ -98,7 +98,7 @@ int mbim_xmit(struct sk_buff *skb)
 
 #ifdef DEBUG_MODEM_IF
 	/* Copy the timestamp to the skb */
-	memcpy(&skbpriv(skb_new)->ts, &ts, sizeof(struct timespec));
+	memcpy(&skbpriv(skb_new)->ts, &ts, sizeof(struct timespec64));
 #endif
 #if defined(DEBUG_MODEM_IF_IODEV_TX) && defined(DEBUG_MODEM_IF_PS_DATA)
 	mif_pkt(iod->ch, "IOD-TX", skb_new);

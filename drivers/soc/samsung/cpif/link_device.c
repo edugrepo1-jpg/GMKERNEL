@@ -37,7 +37,6 @@
 #if defined(CONFIG_ECT)
 #include <soc/samsung/ect_parser.h>
 #endif
-#include <soc/samsung/cal-if.h>
 #include <trace/events/napi.h>
 #include "modem_prj.h"
 #include "modem_utils.h"
@@ -2339,7 +2338,7 @@ module_param(gro_flush_time, long, 0644);
 static void gro_flush_timer(struct link_device *ld)
 {
 	struct mem_link_device *mld = to_mem_link_device(ld);
-	struct timespec curr, diff;
+	struct timespec64 curr, diff;
 
 	if (!gro_flush_time) {
 		napi_gro_flush(&mld->mld_napi, false);
@@ -2347,13 +2346,13 @@ static void gro_flush_timer(struct link_device *ld)
 	}
 
 	if (unlikely(mld->flush_time.tv_sec == 0)) {
-		getnstimeofday(&mld->flush_time);
+		ktime_get_real_ts64(&mld->flush_time);
 	} else {
-		getnstimeofday(&(curr));
-		diff = timespec_sub(curr, mld->flush_time);
+		ktime_get_real_ts64(&(curr));
+		diff = timespec64_sub(curr, mld->flush_time);
 		if ((diff.tv_sec > 0) || (diff.tv_nsec > gro_flush_time)) {
 			napi_gro_flush(&mld->mld_napi, false);
-			getnstimeofday(&mld->flush_time);
+			ktime_get_real_ts64(&mld->flush_time);
 		}
 	}
 }
@@ -2529,7 +2528,7 @@ static void sync_net_dev(struct link_device *ld)
 	struct mem_link_device *mld = to_mem_link_device(ld);
 
 	napi_synchronize(&mld->mld_napi);
-	mif_info("%s\n", netdev_name(&mld->dummy_net));
+	mif_info("%s\n", netdev_name(mld->dummy_net));
 }
 
 static int link_start_normal_boot(struct link_device *ld, struct io_device *iod)
@@ -3417,7 +3416,7 @@ static ssize_t rx_napi_list_show(struct device *dev,
 	ssize_t count = 0;
 
 	modem = (struct modem_data *)dev->platform_data;
-	netdev = &modem->mld->dummy_net;
+	netdev = modem->mld->dummy_net;
 
 	count += sprintf(&buf[count], "[%s`s napi_list]\n", netdev_name(netdev));
 	list_for_each_entry(n, &netdev->napi_list, dev_list)
@@ -3468,7 +3467,7 @@ static ssize_t rx_poll_count_show(struct device *dev,
 	modem = (struct modem_data *)dev->platform_data;
 	mld = modem->mld;
 
-	count += sprintf(&buf[count], "%s: %d\n", netdev_name(&mld->dummy_net), mld->rx_poll_count);
+	count += sprintf(&buf[count], "%s: %d\n", netdev_name(mld->dummy_net), mld->rx_poll_count);
 	return count;
 }
 
@@ -3829,8 +3828,12 @@ struct link_device *create_link_device(struct platform_device *pdev, enum modem_
 	ld->enable_rx_int = shmem_enable_rx_int;
 	ld->disable_rx_int = shmem_disable_rx_int;
 
-	init_dummy_netdev(&mld->dummy_net);
-	netif_napi_add(&mld->dummy_net, &mld->mld_napi, mld_rx_int_poll, 64);
+	mld->dummy_net = alloc_netdev_dummy(0);
+	if (!mld->dummy_net) {
+		mif_err("alloc_netdev_dummy() failed\n");
+		goto error;
+	}
+	netif_napi_add_weight(mld->dummy_net, &mld->mld_napi, mld_rx_int_poll, 64);
 	napi_enable(&mld->mld_napi);
 
 	INIT_LIST_HEAD(&ld->list);
