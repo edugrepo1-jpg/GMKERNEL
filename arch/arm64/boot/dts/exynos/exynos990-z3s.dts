@@ -1,30 +1,85 @@
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 /*
- * Samsung Galaxy S20 Ultra 5G (z3s/SM-G988B).
- * Initial board wiring. The bootloader must supply the live memory map.
+ * Samsung Galaxy S20 Ultra (z3s/SM-G988B) device tree source.
+ *
+ * The S20 Ultra shares the S20/S20+ board (exynos990-hubble-lte-common.dtsi):
+ * the stock 4.19 trees use the same modem (S5123), outer DTB, PMICs, charger
+ * and panel driver, and differ only in the values set here: the hubble3
+ * S6E3HAB panel tables and size, the touch firmware and AFE, the battery and
+ * its NTC tables (exynos990-z3s_common.dtsi, exynos9830-hubblez3_input_common.dtsi,
+ * battery_data_hubblez3_22.dtsi). The grip sensor (SX9360 on the S20+) and
+ * the camera regulators are not part of the shared board.
+ *
+ * Memory: the S20 Ultra has 12 or 16 GB, but this uses the 8 GB map of the
+ * shared board, so the kernel only sees 8 GB. That is safe (the extra RAM is
+ * left alone) but wasteful: replace the memory node and el2-earlymem with the
+ * values from the z3s's own /sys/firmware/fdt (from TWRP) once one is read.
+ *
+ * Not verified on hardware.
  */
 
 /dts-v1/;
-#include "exynos990-hubble-canvas-common.dtsi"
+#include "exynos990-hubble-lte-common.dtsi"
 
 / {
-	model = "Samsung Galaxy S20 Ultra 5G";
+	model = "Samsung Galaxy S20 Ultra";
 	compatible = "samsung,z3s", "samsung,exynos990";
+};
 
-	/* The loader can enable this only when the live scanout matches. */
-	chosen {
-		#address-cells = <2>;
-		#size-cells = <1>;
-		ranges;
+/* S6E3HAB 1440x3200 Z3 panel: same LUT as X1/Y2, hubble3 init/dimming tables. */
+&s6e3hab {
+	size = <71 159>;
+};
 
-		framebuffer@f1000000 {
-			compatible = "simple-framebuffer";
-			reg = <0 0xf1000000 (1440 * 3200 * 4)>;
-			width = <1440>;
-			height = <3200>;
-			stride = <(1440 * 4)>;
-			format = "a8r8g8b8";
-			status = "disabled";
-		};
-	};
+&{/panel_drv@0/panel-lookup} {
+	panel-name =
+		/* OSC:96.5MHz */
+		"s6e3hab_hubble3_a3_s0_preliminary_osc_96_5m",
+		"s6e3hab_hubble3_a3_s0_default_osc_96_5m",
+		"s6e3hab_hubble3_a3_s0_default_osc_96_5m_rev03",
+		/* OSC:86.4MHz */
+		"s6e3hab_hubble3_a3_s0_preliminary",
+		"s6e3hab_hubble3_a3_s0_default",
+		"s6e3hab_hubble3_a3_s0_default_rev03";
+};
+
+/* SEC_TS Y79A on hsi2c_15, as on the x1slte, with the Z3 firmware and AFE. */
+&{/soc@0/usi@108d00c0/i2c@108d0000/touchscreen@48} {
+	sec,firmware_name = "tsp_sec/y79a_z3.bin";
+	sec,afe_base = <0x0018>;
+};
+
+/* battery_data_hubblez3_22: 5000 mAh. */
+&battery {
+	charge-full-design-microamp-hours = <5000000>;
+};
+
+&battery_ntc {
+	temperature-lookup-table = <
+			(-20000) 3644 (-15000) 3556 (-10000) 3443 (-5000) 3306
+			0 3135 5000 2931 10000 2707 15000 2479
+			20000 2238 25000 2002 30000 1764 35000 1546
+			40000 1345 45000 1164 50000 998 55000 860
+			60000 738 65000 625 70000 535 75000 458
+			80000 392 85000 334 90000 293>;
+};
+
+&charger_ntc {
+	temperature-lookup-table = <
+			(-20000) 3679 (-15000) 3577 (-10000) 3452 (-5000) 3307
+			0 3123 5000 2923 10000 2706 15000 2474
+			20000 2230 25000 1987 30000 1748 35000 1525
+			40000 1322 45000 1135 50000 970 55000 828
+			60000 703 65000 593 70000 502 75000 424
+			80000 356 85000 295 90000 255>;
+};
+
+&usb_ntc {
+	temperature-lookup-table = <
+			(-20000) 3610 (-15000) 3514 (-10000) 3398 (-5000) 3270
+			0 3103 5000 2914 10000 2695 15000 2468
+			20000 2240 25000 2004 30000 1775 35000 1555
+			40000 1354 45000 1171 50000 1005 55000 861
+			60000 734 65000 624 70000 530 75000 450
+			80000 380 85000 322 90000 275>;
 };
