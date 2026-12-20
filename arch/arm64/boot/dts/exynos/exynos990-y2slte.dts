@@ -15,6 +15,7 @@
 
 /dts-v1/;
 #include "exynos990-hubble-lte-common.dtsi"
+#include "exynos990-hubble-modem.dtsi"
 
 / {
 	model = "Samsung Galaxy S20+";

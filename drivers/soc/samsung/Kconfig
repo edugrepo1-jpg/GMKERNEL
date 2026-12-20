@@ -92,4 +92,6 @@ config EXYNOS990_SSP
 	  /dev/ssp for the Exynos 990 TEE keymaster and strongbox, which boot
 	  the secure processor through it. Without it keystore2 never gets
 	  its shared HMAC parameters.
+source "drivers/soc/samsung/cpif/Kconfig"
+
 endif

@@ -19,3 +19,6 @@ obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
 obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
 
 obj-$(CONFIG_EXYNOS990_SSP)	+= exynos990-ssp.o
+
+# Samsung cpif: the S5123 modem interface One UI's cbd and rild use (stock 4.19 driver)
+obj-$(CONFIG_EXYNOS_MODEM_IF)	+= cpif/

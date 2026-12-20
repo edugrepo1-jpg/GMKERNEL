@@ -35,6 +35,9 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
 #include <linux/pcie-exynos990-gen4.h>
+#include <linux/exynos-pci-ctrl.h>
+#include <linux/exynos-pci-noti.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/sizes.h>
@@ -101,6 +104,7 @@
 #define S2MPU_AP_RW		3
 
 static int stage;
+static struct exynos990_gen4 *gen4_cur;
 module_param(stage, int, 0644);
 MODULE_PARM_DESC(stage, "0 = do nothing (default), 1 = PHY config only, 2 = full link-up, "
 		 "3 = one link try, dump and leave the controller powered on failure");
@@ -643,6 +647,178 @@ static void gen4_s2mpu_grant(struct device *dev)
 	}
 }
 
+/*
+ * Samsung's PCIe host API for the stock cpif (One UI's modem driver), channel 1 only.
+ *
+ * Stock powers the modem's link up when the CP's bootloader wants it
+ * (exynos_pcie_host_v1_poweron) and down for L2 (poweroff). Here the first power-on binds
+ * this driver (stage 2: link-up and bus scan, so the S5123 endpoint appears and cpif's
+ * s51xx_pcie driver probes); later ones bring back a link exynos990_gen4_link_off() took
+ * down. cpif saves and restores the endpoint's config space around them, as on stock.
+ */
+static struct exynos_pcie_register_event *gen4_event;
+static DEFINE_MUTEX(gen4_api_lock);
+
+static struct pci_dev *gen4_api_ep(void)
+{
+	return pci_get_device(PCI_VENDOR_ID_SAMSUNG, 0xa5a5, NULL);
+}
+
+static int gen4_api_bind(void)
+{
+	struct platform_device *pdev;
+	struct device_node *np;
+	int ret;
+
+	np = of_find_compatible_node(NULL, NULL, "samsung,exynos990-pcie-gen4");
+	if (!np)
+		return -ENODEV;
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!pdev)
+		return -ENODEV;
+	if (stage < 2)
+		stage = 2;
+	ret = device_attach(&pdev->dev);
+	put_device(&pdev->dev);
+	if (ret < 0)
+		return ret;
+	return gen4_cur ? 0 : -EIO;
+}
+
+int exynos_pcie_host_v1_poweron(int ch_num)
+{
+	struct pci_dev *ep;
+	int ret;
+
+	mutex_lock(&gen4_api_lock);
+	if (!gen4_cur) {
+		ret = gen4_api_bind();
+		goto out;
+	}
+	ep = gen4_api_ep();
+	if (!ep) {
+		ret = -ENODEV;
+		goto out;
+	}
+	ret = exynos990_gen4_link_on(ep);
+	pci_dev_put(ep);
+out:
+	mutex_unlock(&gen4_api_lock);
+	if (ret)
+		pr_err("exynos990-pcie-gen4: power-on for ch%d failed (%d)\n", ch_num, ret);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_host_v1_poweron);
+
+int exynos_pcie_host_v1_poweroff(int ch_num)
+{
+	struct pci_dev *ep;
+	int ret = 0;
+
+	mutex_lock(&gen4_api_lock);
+	ep = gen4_cur ? gen4_api_ep() : NULL;
+	if (ep) {
+		ret = exynos990_gen4_link_off(ep);
+		pci_dev_put(ep);
+	}
+	mutex_unlock(&gen4_api_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_host_v1_poweroff);
+
+/* 1 while the link is up, as stock's exynos_pcie_rc_chk_link_status() */
+int exynos_pcie_rc_chk_link_status(int ch_num)
+{
+	struct exynos990_gen4 *g = gen4_cur;
+
+	return g && !g->link_off && gen4_link_up(&g->pci) ? 1 : 0;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_chk_link_status);
+
+/* No L1 substates on this channel yet (see the top) */
+int exynos_pcie_rc_l1ss_ctrl(int enable, int id)
+{
+	return 0;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_l1ss_ctrl);
+
+int exynos_pcie_host_v1_l1ss_ctrl(int enable, int id)
+{
+	return 0;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_host_v1_l1ss_ctrl);
+
+/* Completion-timeout recovery is not implemented: never "in recovery" */
+bool exynos_pcie_rc_get_cpl_timeout_state(int ch_num)
+{
+	return false;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_get_cpl_timeout_state);
+
+void exynos_pcie_rc_set_cpl_timeout_state(int ch_num, bool recovery)
+{
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_set_cpl_timeout_state);
+
+void exynos_pcie_set_ready_cto_recovery(int ch_num)
+{
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_set_ready_cto_recovery);
+
+/* stock: on = PERST# released (line high) */
+void exynos_pcie_set_perst_gpio(int ch_num, bool on)
+{
+	struct exynos990_gen4 *g = gen4_cur;
+
+	if (g)
+		gpiod_set_value_cansleep(g->perst, on ? 0 : 1);
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_set_perst_gpio);
+
+/* Only CP_BTL (the CP's backtrace log window) uses it; not supported */
+int exynos_pcie_rc_set_outbound_atu(int ch_num, u32 target_addr, u32 offset, u32 size)
+{
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_set_outbound_atu);
+
+int exynos_pcie_rc_set_affinity(int ch_num, int affinity)
+{
+	return 0;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_set_affinity);
+
+/* The link trains on both lanes; no lane change (see the top) */
+int exynos_pcie_rc_lanechange(int ch_num, int lane)
+{
+	return 0;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_lanechange);
+
+void exynos_pcie_rc_register_dump(int ch_num)
+{
+	if (gen4_cur)
+		gen4_dump(gen4_cur);
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_rc_register_dump);
+
+/* Kept for a later link-down report; nothing raises an event yet */
+int exynos_pcie_host_v1_register_event(struct exynos_pcie_register_event *reg)
+{
+	gen4_event = reg;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_host_v1_register_event);
+
+int exynos_pcie_host_v1_deregister_event(struct exynos_pcie_register_event *reg)
+{
+	if (gen4_event == reg)
+		gen4_event = NULL;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(exynos_pcie_host_v1_deregister_event);
+
 static int gen4_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -703,13 +879,19 @@ static int gen4_probe(struct platform_device *pdev)
 
 	gen4_s2mpu_grant(dev);
 
-	return dw_pcie_host_init(&g->pci.pp);
+	ret = dw_pcie_host_init(&g->pci.pp);
+	if (ret)
+		return ret;
+	gen4_cur = g;
+	return 0;
 }
 
 static void gen4_remove(struct platform_device *pdev)
 {
 	struct exynos990_gen4 *g = platform_get_drvdata(pdev);
 
+	if (gen4_cur == g)
+		gen4_cur = NULL;
 	dw_pcie_host_deinit(&g->pci.pp);
 }
 
