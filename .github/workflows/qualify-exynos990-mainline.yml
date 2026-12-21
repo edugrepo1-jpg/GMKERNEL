@@ -150,11 +150,13 @@ jobs:
           done <<< "$targets"
           if [[ "$R8S_BOOT_TEST" == "true" ]]; then
             board="$artifact/exynos990-r8s.dtb"
-            for node in /soc@0/isp@17330000 /soc@0/video-codec@186d0000; do
-              test "$(fdtget -t s "$board" "$node" status)" = disabled
+            test "$(fdtget -t s "$board" /soc@0/isp@17330000 status)" = disabled
+            for node in /soc@0/csis@17070000 /soc@0/video-codec@186d0000 /i2c-cam-uw/camera@2d; do
+              test "$(fdtget -t s -d okay "$board" "$node" status)" = okay
               fdtget -t x "$board" "$node" reg
             done
             fdtget "$board" /soc@0/usi@108d00c0/i2c@108d0000/touchscreen@20 samsung,legacy-input
+            test "$(fdtget -t s "$board" /soc@0/video-codec@186d0000 firmware-name)" = mfc_fw.bin
             fdtget -t x "$board" /ea8079_ddi dynamic_freq
           fi
           install -m 644 "$manifest" "$artifact/devices.json"

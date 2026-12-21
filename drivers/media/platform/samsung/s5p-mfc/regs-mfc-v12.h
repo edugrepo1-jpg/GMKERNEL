@@ -49,4 +49,43 @@
 	ALIGN(((((x) + 3) * ((y) + 3) * 32)       \
 	+ ((((y) * 128) + 2304) * ((x) + 3) / 4)), 256)
 
+/*
+ * MFCv13 (Exynos 9820): the v12 host interface, with the context buffer
+ * sizes of the stock driver and a hardware version register the firmware
+ * fills in at SYS_INIT.
+ */
+#define MFC_CTX_BUF_SIZE_V13		(30 * SZ_1K)
+#define MFC_H264_DEC_CTX_BUF_SIZE_V13	(2 * SZ_1M)
+#define MFC_OTHER_DEC_CTX_BUF_SIZE_V13	(50 * SZ_1K)
+#define MFC_H264_ENC_CTX_BUF_SIZE_V13	(100 * SZ_1K)
+#define MFC_HEVC_ENC_CTX_BUF_SIZE_V13	(50 * SZ_1K)
+#define MFC_OTHER_ENC_CTX_BUF_SIZE_V13	(50 * SZ_1K)
+#define MAX_FW_SIZE_V13			(SZ_1M)
+#define MAX_CPB_SIZE_V13		(3 * SZ_1M)
+#define MFC_VERSION_V13			0xD0
+#define MFC_NUM_PORTS_V13		1
+#define S5P_FIMV_MFC_VERSION_V13	0xf028
+#define MFC_HW_VERSION_V13		0x1300
+#define MFC_IOVA_START_V13		0x10000000
+/* what the stock v13 driver sets on top of the v6 bits */
+#define S5P_FIMV_CLEAR_CTX_MEM_SHIFT_V13	16
+#define S5P_FIMV_D_OPT_CONCEAL_SHIFT_V13	8
+#define S5P_FIMV_D_OPT_REALLOC_SHIFT_V13	13
+#define S5P_FIMV_D_OPT_SPECIAL_PARSING_SHIFT_V13 15
+#define S5P_FIMV_D_FORCE_PIXEL_VAL_V13		0xf0c8
+#define S5P_FIMV_D_SEI_RECOVERY_SHIFT_V13	2
+#define MFC_CONCEAL_COLOR_V13			0x8020000
+
+/*
+ * MFCv14 (Exynos 990): the v13 host interface and context buffer sizes
+ * (the stock drivers of both use the same values). Firmware from
+ * 2019-01-22 on wants the host to wait for its "ready" bit before each
+ * command, as the stock driver's wait_fw_status feature does.
+ */
+#define MFC_VERSION_V14			0xE0
+#define MFC_HW_VERSION_V14		0x14000100
+#define S5P_FIMV_FW_STATUS_INFO_V14	0xf0a4
+#define S5P_FIMV_FW_STATUS_READY_V14	BIT(0)
+#define MFC_FW_DATE_WAIT_STATUS_V14	0x190122
+
 #endif /*_REGS_MFC_V12_H*/
