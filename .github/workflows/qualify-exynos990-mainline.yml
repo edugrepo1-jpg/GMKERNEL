@@ -146,6 +146,7 @@ jobs:
             build_targets=("${dtbs[@]}" drivers/clk/samsung/clk-exynos990.o \
               drivers/mmc/host/dw_mmc-exynos.o drivers/video/fbdev/exynos/dpu30/decon_core.o \
               drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \
+              drivers/tty/serial/{samsung_tty,samsung_bt}.o \
               drivers/iio/common/bcm4775_shub/bcm4775-shub.o)
           elif [[ "$BUILD_R8S_MODULES" == "true" ]]; then
             build_targets+=(modules)
@@ -194,6 +195,15 @@ jobs:
             test "$(fdtget -t s "$board" "$nfc" compatible)" = samsung,s3nrn4v
             fdtget "$board" "$nfc" samsung,userspace-nci >/dev/null
             fdtget -t x "$board" "$nfc" reg "$nfc" clk-req-gpios "$nfc" pvdd-supply >/dev/null
+            bt_uart=/soc@0/usi@108400c0/serial@10840000
+            test "$(fdtget -t s "$board" /aliases serial1)" = "$bt_uart"
+            fdtget -t x "$board" "$bt_uart" samsung,bt-enable-gpios \
+              "$bt_uart" samsung,bt-wake-gpios "$bt_uart" samsung,bt-host-wake-gpios \
+              "$bt_uart" bt-vdd-supply >/dev/null
+            if fdtget -l "$board" "$bt_uart" | grep -Fxq bluetooth; then
+              echo '::error::The ColorOS Bluetooth HAL requires ttySAC1 without a serdev child'
+              exit 1
+            fi
             test "$(fdtget -t s "$board" /soc@0/isp@17330000 status)" = disabled
             for node in /soc@0/csis@17070000 /soc@0/video-codec@186d0000 /i2c-cam-uw/camera@2d; do
               test "$(fdtget -t s -d okay "$board" "$node" status)" = okay
