@@ -112,7 +112,9 @@ jobs:
                          CONFIG_SCSI_UFS_CRYPTO=y CONFIG_S3C2410_WATCHDOG=y \
                          CONFIG_CPUSETS_V1=y CONFIG_MEMCG_V1=y CONFIG_OVERLAY_FS=y \
                          CONFIG_MMC_BLOCK=y CONFIG_MMC_DW_EXYNOS=y CONFIG_REGULATOR_S2MPS11=y \
-                         CONFIG_MFD_SYSCON=y; do
+                         CONFIG_MFD_SYSCON=y CONFIG_EXYNOS_IOMMU=y CONFIG_DMA_SHARED_BUFFER=y \
+                         CONFIG_DMABUF_HEAPS_SYSTEM=y CONFIG_DMABUF_HEAPS_EXYNOS_ION_COMPAT=y \
+                         CONFIG_SYNC_FILE=y CONFIG_PSTORE_RAM=y; do
             grep -Fx "$setting" "$build_dir/.config"
           done
           while IFS= read -r setting; do
@@ -161,6 +163,7 @@ jobs:
           if [[ "$R8S_CHECKS_ONLY" == "true" ]]; then
             build_targets=("${dtbs[@]}" drivers/clk/samsung/clk-exynos990.o \
               drivers/mmc/host/dw_mmc-exynos.o drivers/video/fbdev/exynos/dpu30/decon_core.o \
+              drivers/dma-buf/{dma-heap,dma-resv,sync_file}.o drivers/iommu/exynos-iommu.o \
               drivers/media/platform/samsung/exynos-g2d/g2d.o \
               drivers/media/platform/samsung/exynos-mscl/mscl.o \
               drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \

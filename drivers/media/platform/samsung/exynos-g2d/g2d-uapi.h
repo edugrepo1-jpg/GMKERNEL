@@ -283,6 +283,6 @@ struct g2d_performance_data {
 #define G2D_IOC_PROCESS		_IOWR('M', 3, struct g2d_task_data)
 #define G2D_IOC_PRIORITY		_IOR('M', 5, __s32)
 #define G2D_IOC_PERFORMANCE	_IOR('M', 6, struct g2d_performance_data)
-#define G2D_IOC_VERSION		_IOR('M', 7, u__s32)
+#define G2D_IOC_VERSION		_IOR('M', 7, __u32)
 
 #endif /* _G2D_UAPI_H_ */

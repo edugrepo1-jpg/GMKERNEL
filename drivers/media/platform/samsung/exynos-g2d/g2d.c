@@ -28,6 +28,8 @@
 #define G2D_CLEAR_SFR		BIT(2)
 #define G2D_INT_ENABLE		0x004
 #define G2D_INT_PENDING		0x00c
+#define G2D_FIFO_STATUS		0x010
+#define G2D_FIFO_IDLE		BIT(0)
 #define G2D_INT_ERRORS		GENMASK(18, 16)
 #define G2D_JOB_HEADER		0x080
 #define G2D_JOB_ADDRESS		0x084
@@ -291,8 +293,8 @@ static int g2d_prepare_layer(struct g2d_device *g2d, struct g2d_request *req,
 		if (!fill && !scale && (in_x != out_x || in_y != out_y))
 			return -EINVAL;
 		/* Predefined filters only. The command DMA never accepts raw SFRs. */
-		if (scale > 1)
-			return -EOPNOTSUPP;
+		if (scale == 3)
+			return -EINVAL;
 		if (scale) {
 			vals[G2DSFR_SRC_XSCALE] = in_x * G2D_SCALE_ONE / out_x;
 			vals[G2DSFR_SRC_YSCALE] = in_y * G2D_SCALE_ONE / out_y;
@@ -371,10 +373,11 @@ static int g2d_run(struct g2d_device *g2d, struct g2d_request *req)
 					 !(state & 3), 10, 5000);
 	if (ret) {
 		writel(G2D_GLOBAL_RESET, g2d->regs + G2D_RESET);
-		if (readl_poll_timeout(g2d->regs + G2D_JOB_STATE, state,
-				       !(state & 3), 10, 5000)) {
+		if (readl_poll_timeout(g2d->regs + G2D_FIFO_STATUS, state,
+				       state & G2D_FIFO_IDLE, 10, 5000) ||
+		    (readl(g2d->regs + G2D_JOB_STATE) & 3)) {
 			/* Keep the DMA mappings and power pinned if reset cannot stop the engine. */
-			g2d->stuck = req;
+			WRITE_ONCE(g2d->stuck, req);
 			dev_err(g2d->dev, "G2D reset failed; disabling submissions\n");
 			return ret;
 		}
@@ -624,7 +627,6 @@ static const struct file_operations g2d_fops = {
 	.open = g2d_open,
 	.unlocked_ioctl = g2d_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
-	.llseek = no_llseek,
 };
 
 static int g2d_probe(struct platform_device *pdev)
