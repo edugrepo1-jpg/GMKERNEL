@@ -546,7 +546,7 @@ static void mscl_work(struct work_struct *work)
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
 	int ret = mscl_run(ctx, &src->vb2_buf, &dst->vb2_buf);
 
-	v4l2_m2m_buf_copy_metadata(src, dst, true);
+	v4l2_m2m_buf_copy_metadata(src, dst);
 	v4l2_m2m_buf_done_and_job_finish(mscl->m2m, ctx->fh.m2m_ctx,
 					ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 }
