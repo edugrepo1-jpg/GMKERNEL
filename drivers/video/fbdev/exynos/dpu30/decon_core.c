@@ -4581,6 +4581,13 @@ static ssize_t decon_fb_write(struct fb_info *info, const char __user *buf,
 	return 0;
 }
 
+static void decon_fb_fillrect(struct fb_info *info, const struct fb_fillrect *rect)
+{
+	/* DECON drops the CPU mapping after clearing the boot buffer. */
+	if (info->screen_base)
+		cfb_fillrect(info, rect);
+}
+
 int decon_release(struct fb_info *info, int user)
 {
 	struct decon_win *win = info->par;
@@ -4629,7 +4636,7 @@ static struct fb_ops decon_fb_ops = {
 	.fb_set_par	= decon_set_par,
 	.fb_blank	= decon_blank,
 	.fb_setcolreg	= decon_setcolreg,
-	.fb_fillrect    = cfb_fillrect,
+	.fb_fillrect	= decon_fb_fillrect,
 #ifdef CONFIG_COMPAT
 	.fb_compat_ioctl = decon_compat_ioctl,
 #endif
@@ -4941,7 +4948,7 @@ static int decon_fb_test_alloc_memory(struct decon_device *decon, u32 size)
 	}
 
 	vaddr = decon_dma_buf_vmap(buf);
-	if (IS_ERR_OR_NULL(v_addr)) {
+	if (IS_ERR_OR_NULL(vaddr)) {
 		dev_err(decon->dev, "decon_dma_buf_vmap() failed\n");
 		goto err_map;
 	}
