@@ -56,6 +56,7 @@
 
 #include <soc/samsung/exynos-modem-ctrl.h>
 #include "modem_prj.h"
+#include "boot_device_spi.h"
 #include "modem_variation.h"
 #include "modem_utils.h"
 #include "cpif_clat_info.h"
@@ -977,7 +978,16 @@ static int cpif_probe(struct platform_device *pdev)
 	size_t size;
 	struct link_device *ld;
 	enum mif_sim_mode sim_mode;
+	u32 boot_spi_bus;
 	int err;
+
+	/* Wait for the CP boot transport before requesting GPIOs or IRQs. */
+	if (IS_ENABLED(CONFIG_BOOT_DEVICE_SPI) && dev->of_node &&
+	    !of_property_read_u32(dev->of_node, "cpboot_spi_bus_num", &boot_spi_bus) &&
+	    !cpboot_spi_get_device(boot_spi_bus))
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "waiting for the modem boot device on SPI%u\n",
+				     boot_spi_bus);
 
 	mif_info("Exynos CP interface driver %s\n", get_cpif_driver_version());
 
