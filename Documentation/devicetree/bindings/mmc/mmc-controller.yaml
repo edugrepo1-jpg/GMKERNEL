@@ -20,9 +20,22 @@ description:
 
 $ref: mmc-controller-common.yaml#
 
-properties:
-  $nodename:
-    pattern: "^mmc(@.*)?$"
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: samsung,exynos990-dw-mshc
+      required:
+        - compatible
+    then:
+      properties:
+        $nodename:
+          # The r8s Android fstab matches the legacy platform device name.
+          pattern: "^(mmc|dwmmc2)(@.*)?$"
+    else:
+      properties:
+        $nodename:
+          pattern: "^mmc(@.*)?$"
 
 additionalProperties: true
 

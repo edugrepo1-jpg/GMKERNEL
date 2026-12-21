@@ -26,6 +26,7 @@ properties:
           - samsung,exynos7-dw-mshc-smu
           - samsung,exynos7870-dw-mshc
           - samsung,exynos7870-dw-mshc-smu
+          - samsung,exynos990-dw-mshc
       - items:
           - enum:
               - samsung,exynos5433-dw-mshc-smu
@@ -107,6 +108,30 @@ properties:
       phase shift value in receive mode for single data rate mode operation.
       See also samsung,dw-mshc-hs400-timing property.
 
+  samsung,dw-mshc-sdr50-timing:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    items:
+      - description: Receive clock phase for SDR50
+        minimum: 0
+        maximum: 7
+      - description: Transmit clock phase for SDR50
+        minimum: 0
+        maximum: 7
+
+  samsung,dw-mshc-sdr104-timing:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    items:
+      - description: Receive clock phase for SDR104
+        minimum: 0
+        maximum: 7
+      - description: Transmit clock phase for SDR104
+        minimum: 0
+        maximum: 7
+
+  samsung,sysreg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: HSI1 syscon with the SD host I/O coherency controls.
+
   samsung,read-strobe-delay:
     $ref: /schemas/types.yaml#/definitions/uint32
     description:
@@ -124,6 +149,21 @@ required:
 
 allOf:
   - $ref: synopsys-dw-mshc-common.yaml#
+  - if:
+      properties:
+        compatible:
+          const: samsung,exynos990-dw-mshc
+    then:
+      required:
+        - samsung,dw-mshc-ciu-div
+        - samsung,dw-mshc-sdr50-timing
+        - samsung,dw-mshc-sdr104-timing
+        - samsung,sysreg
+    else:
+      properties:
+        samsung,dw-mshc-sdr50-timing: false
+        samsung,dw-mshc-sdr104-timing: false
+        samsung,sysreg: false
   - if:
       properties:
         compatible:
