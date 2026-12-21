@@ -71,6 +71,7 @@
 #define TL_INTERNAL		BIT(8)
 #define TL_IGNORE_SEQID		BIT(9)
 #define TL_MAX_PACKET		2048
+#define TL_RX_FRAME_LEN		(TL_MAX_PACKET + 14)
 #define TL_WINDOW		8
 #define TL_PATCH_PAYLOAD	921
 
@@ -111,6 +112,7 @@
 #define HUB_TS_OFFSET		0xa8
 
 #define SENSOR_ACCEL		0
+#define SENSOR_GYRO		1
 #define SENSOR_MAG		4
 #define SENSOR_PROX		7
 #define SENSOR_LIGHT		9
@@ -243,6 +245,7 @@ struct ssp_msg {
 	const u8 *wbuf;
 	u8 *rbuf;
 	struct completion done;
+	int error;
 };
 
 struct shub_sensor {
@@ -257,7 +260,7 @@ struct shub_sensor {
 	wait_queue_head_t wait;
 };
 
-enum { SHUB_ACC, SHUB_LIGHT, SHUB_PROX, SHUB_MAG, SHUB_NSENS };
+enum { SHUB_ACC, SHUB_LIGHT, SHUB_PROX, SHUB_MAG, SHUB_GYRO, SHUB_NSENS };
 
 struct shub_bbd;
 
@@ -358,13 +361,22 @@ struct shub_bbd {
 	struct miscdevice tty;
 	struct miscdevice patch;
 	struct miscdevice control;
+	struct miscdevice sensor;
 	struct class *sec_class;
 	struct device *sensorhub_dev, *gps_dev;
 	struct mutex lock;
+	struct mutex sensor_tx_lock;
+	struct mutex ssp_transfer_lock;
 	struct kref ref;
 	struct delayed_work receive;
+	struct work_struct init_ssp;
 	wait_queue_head_t wait;
 	struct kfifo rx;
+	struct kfifo sensor_tx;
+	u8 frame[2 * (TL_RX_FRAME_LEN + 2)];
+	unsigned int frame_len;
+	unsigned int generation;
+	bool sensor_frame;
 	bool opened;
 	bool suspended;
 	bool vdd_enabled;
@@ -393,6 +405,7 @@ static int shub_xfer(struct shub *h, unsigned int len)
 }
 
 static void shub_rx_bytes(struct shub *h, const u8 *p, unsigned int n);
+static void shub_bbd_rx_queue(struct shub *h, const u8 *data, unsigned int n);
 
 /*
  * Parsing a packet can send one (an SSP write go-ahead, a timestamp), and
@@ -404,9 +417,7 @@ static void shub_rx_queue(struct shub *h, const u8 *p, unsigned int n)
 	struct shub_bbd *bbd = h->bbd;
 
 	if (bbd) {
-		if (kfifo_in(&bbd->rx, p, n) != n)
-			WRITE_ONCE(bbd->error, -EOVERFLOW);
-		wake_up_interruptible(&bbd->wait);
+		shub_bbd_rx_queue(h, p, n);
 		return;
 	}
 	if (h->rxq_len + n > SSI_BUF_LEN) {
@@ -640,9 +651,60 @@ static void tl_rpc(struct shub *h, u8 id, const u8 *d, unsigned int n)
 	}
 }
 
+static bool tl_next_rpc(const u8 **payload, unsigned int *remaining,
+		       unsigned int *id, const u8 **data, unsigned int *size)
+{
+	const u8 *p = *payload;
+	unsigned int n = *remaining;
+
+	if (!n--)
+		return false;
+	*id = *p++;
+	if (*id & 0x80) {
+		if (!n--)
+			return false;
+		*id = ((*id & 0x7f) << 8) | *p++;
+	}
+	if (!n--)
+		return false;
+	*size = *p++;
+	if (*size & 0x80) {
+		if (!n--)
+			return false;
+		*size = ((*size & 0x7f) << 8) | *p++;
+	}
+	if (*size > n)
+		return false;
+	*data = p;
+	*payload = p + *size;
+	*remaining = n - *size;
+	return true;
+}
+
+static bool shub_bbd_sensor_frame(struct shub *h, const u8 *payload,
+				  unsigned int remaining, u16 flags)
+{
+	const u8 *data;
+	unsigned int id, size;
+	bool sensor = false, other = false;
+
+	while (remaining && tl_next_rpc(&payload, &remaining, &id, &data, &size)) {
+		if (id == RPC_SSP_RX && size > 2 && get_unaligned_le16(data) == size - 2) {
+			ssp_feed(h, data + 2, size - 2);
+			sensor = true;
+		} else {
+			other = true;
+		}
+	}
+	/* The lhd process still owns the TL reliability and GNSS messages. */
+	return sensor && !other && !remaining &&
+	       !(flags & (TL_ACK | TL_RELIABLE | TL_RELIABLE_ACK));
+}
+
 static void tl_packet(struct shub *h, const u8 *b, unsigned int len)
 {
-	unsigned int i = 3, n, bit;
+	unsigned int i = 3, n, bit, rpc, size;
+	const u8 *data;
 	u8 det[16] = { 0 };
 	u16 flags;
 
@@ -672,6 +734,11 @@ static void tl_packet(struct shub *h, const u8 *b, unsigned int len)
 		return;
 	}
 	dev_dbg(&h->spi->dev, "TL packet flags %#x, %u bytes\n", flags, n);
+	if (h->bbd) {
+		if (!(flags & TL_INTERNAL) && h->ready)
+			h->bbd->sensor_frame = shub_bbd_sensor_frame(h, b + i, n, flags);
+		return;
+	}
 	if (flags & TL_INTERNAL) {
 		h->got_sync = true;
 		return;
@@ -692,19 +759,9 @@ static void tl_packet(struct shub *h, const u8 *b, unsigned int len)
 	h->need_ack = true;
 
 	b += i;
-	while (n >= 2) {
-		unsigned int rl = b[1], hl = 2;
-
-		if (rl & 0x80) {
-			rl = ((rl & 0x7f) << 8) | b[2];
-			hl = 3;
-		}
-		if (hl + rl > n)
-			break;
-		tl_rpc(h, b[0], b + hl, rl);
-		b += hl + rl;
-		n -= hl + rl;
-	}
+	while (n && tl_next_rpc(&b, &n, &rpc, &data, &size))
+		if (rpc <= U8_MAX)
+			tl_rpc(h, rpc, data, size);
 }
 
 static void shub_rx_bytes(struct shub *h, const u8 *p, unsigned int n)
@@ -721,19 +778,62 @@ static void shub_rx_bytes(struct shub *h, const u8 *p, unsigned int n)
 				if (h->in_frame)
 					tl_packet(h, h->fbuf, h->flen);
 				h->in_frame = false;
-			} else if (h->in_frame && h->flen < TL_MAX_PACKET) {
+			} else if (h->in_frame && h->flen < TL_RX_FRAME_LEN) {
 				h->fbuf[h->flen++] = b == 3 ? 0xb0 : b == 4 ? 0x11 :
 						     b == 5 ? 0x13 : b;
 			}
 		} else if (b == 0xb0) {
 			h->esc = true;
 		} else if (h->in_frame) {
-			if (h->flen < TL_MAX_PACKET)
+			if (h->flen < TL_RX_FRAME_LEN)
 				h->fbuf[h->flen++] = b;
 		} else {
 			h->garbage++;
 		}
 	}
+}
+
+static void shub_bbd_tty_queue(struct shub_bbd *bbd, const u8 *data, unsigned int n)
+{
+	if (kfifo_in(&bbd->rx, data, n) != n)
+		WRITE_ONCE(bbd->error, -EOVERFLOW);
+}
+
+static void shub_bbd_rx_queue(struct shub *h, const u8 *data, unsigned int n)
+{
+	struct shub_bbd *bbd = h->bbd;
+	unsigned int i;
+
+	mutex_lock(&h->io_lock);
+	if (!h->ready) {
+		shub_bbd_tty_queue(bbd, data, n);
+		goto out;
+	}
+	for (i = 0; i < n; i++) {
+		bool pending = h->in_frame || h->esc || data[i] == 0xb0;
+
+		if (!pending) {
+			shub_bbd_tty_queue(bbd, data + i, 1);
+			continue;
+		}
+		if (bbd->frame_len == sizeof(bbd->frame)) {
+			shub_bbd_tty_queue(bbd, bbd->frame, bbd->frame_len);
+			bbd->frame_len = 0;
+			h->in_frame = false;
+			h->esc = false;
+		}
+		bbd->frame[bbd->frame_len++] = data[i];
+		shub_rx_bytes(h, data + i, 1);
+		if (!h->in_frame && !h->esc) {
+			if (!bbd->sensor_frame)
+				shub_bbd_tty_queue(bbd, bbd->frame, bbd->frame_len);
+			bbd->sensor_frame = false;
+			bbd->frame_len = 0;
+		}
+	}
+out:
+	mutex_unlock(&h->io_lock);
+	wake_up_interruptible(&bbd->wait);
 }
 
 /* poll the chip until cond holds or timeout; caller holds io_lock */
@@ -755,9 +855,23 @@ static void shub_rx_bytes(struct shub *h, const u8 *p, unsigned int n)
 static int ssp_record(struct shub *h, const u8 *p, unsigned int n)
 {
 	u8 *b = h->sspbuf;
+	struct shub_bbd *bbd = h->bbd;
+	int ret = 0;
 
+	if (n > TL_MAX_PACKET - 2)
+		return -EMSGSIZE;
 	put_unaligned_le16(n, b);
 	memcpy(b + 2, p, n);
+	if (bbd) {
+		mutex_lock(&bbd->sensor_tx_lock);
+		if (kfifo_avail(&bbd->sensor_tx) < n + 2)
+			ret = -ENOSPC;
+		else
+			kfifo_in(&bbd->sensor_tx, b, n + 2);
+		mutex_unlock(&bbd->sensor_tx_lock);
+		wake_up_interruptible(&bbd->wait);
+		return ret;
+	}
 	return tl_send_rpc(h, RPC_SSP_TX, b, n + 2, false);
 }
 
@@ -978,6 +1092,7 @@ static int ssp_cmd(struct shub *h, u8 cmd, u16 opts, const u8 *wbuf, u8 *rbuf,
 {
 	u8 hdr[SSP_HDR_LEN] = { cmd };
 	struct ssp_msg m = { .opts = opts, .len = len, .wbuf = wbuf, .rbuf = rbuf };
+	struct shub_bbd *bbd = h->bbd;
 	int ret;
 
 	init_completion(&m.done);
@@ -985,33 +1100,44 @@ static int ssp_cmd(struct shub *h, u8 cmd, u16 opts, const u8 *wbuf, u8 *rbuf,
 	put_unaligned_le16(len, hdr + 1);
 	put_unaligned_le16(opts, hdr + 3);
 
+	if (bbd)
+		mutex_lock(&bbd->ssp_transfer_lock);
 	mutex_lock(&h->io_lock);
-	if (!h->ready) {
-		mutex_unlock(&h->io_lock);
-		return -EAGAIN;
+	if (!h->ready || READ_ONCE(h->dying)) {
+		ret = -EAGAIN;
+		goto out;
 	}
 	if (len)
 		list_add_tail(&m.list, &h->pending);
 	ret = ssp_record(h, hdr, sizeof(hdr));
 	if (ret || !len) {
 		list_del_init(&m.list);
-		mutex_unlock(&h->io_lock);
-		return ret;
+		goto out;
 	}
-	shub_wait_locked(h, completion_done(&m.done), 1000);
+	if (bbd) {
+		mutex_unlock(&h->io_lock);
+		wait_for_completion_timeout(&m.done, HZ);
+		mutex_lock(&h->io_lock);
+	} else {
+		shub_wait_locked(h, completion_done(&m.done), 1000);
+	}
 	if (!completion_done(&m.done)) {
 		if (h->ssp_cur == &m)
 			ssp_reset_parser(h);
 		list_del_init(&m.list);
-		if (++h->timeouts >= 3) {
+		if (++h->timeouts >= 3 && !bbd) {
 			h->need_reset = true;
 			wake_up(&h->kick);
 		}
 		ret = -ETIMEDOUT;
 	} else {
 		h->timeouts = 0;
+		ret = m.error;
 	}
+out:
 	mutex_unlock(&h->io_lock);
+	if (bbd)
+		mutex_unlock(&bbd->ssp_transfer_lock);
 	return ret;
 }
 
@@ -1648,6 +1774,21 @@ static const struct iio_chan_spec shub_accel_channels[] = {
 	SHUB_ACCEL_CHAN(Z, 2),
 };
 
+#define SHUB_GYRO_CHAN(axis, idx) { \
+	.type = IIO_ANGL_VEL, \
+	.modified = 1, \
+	.channel2 = IIO_MOD_##axis, \
+	.address = idx, \
+	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW), \
+	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
+}
+
+static const struct iio_chan_spec shub_gyro_channels[] = {
+	SHUB_GYRO_CHAN(X, 0),
+	SHUB_GYRO_CHAN(Y, 1),
+	SHUB_GYRO_CHAN(Z, 2),
+};
+
 #define SHUB_INTENSITY_CHAN(mod, off) {					\
 	.type = IIO_INTENSITY,						\
 	.modified = 1,							\
@@ -1734,6 +1875,9 @@ static int shub_read_raw(struct iio_dev *indio, struct iio_chan_spec const *chan
 	switch (chan->type) {
 	case IIO_ACCEL:
 		*val = (s16)get_unaligned_le16(d + 2 * chan->address);
+		return IIO_VAL_INT;
+	case IIO_ANGL_VEL:
+		*val = (s32)get_unaligned_le32(d + 4 * chan->address);
 		return IIO_VAL_INT;
 	case IIO_LIGHT:
 		*val = get_unaligned_le32(d);
@@ -1913,6 +2057,24 @@ static void shub_compass_work(struct work_struct *w)
 			      shub_compass_channels, ARRAY_SIZE(shub_compass_channels));
 	if (ret)
 		dev_warn(&h->spi->dev, "no compass: %d\n", ret);
+}
+
+static int shub_register_iio(struct shub *h)
+{
+	int ret;
+
+	ret = shub_add_sensor(h, SHUB_ACC, "bcm4775-accel", SENSOR_ACCEL, 100,
+			      shub_accel_channels, ARRAY_SIZE(shub_accel_channels));
+	if (!ret)
+		ret = shub_add_sensor(h, SHUB_LIGHT, "bcm4775-light", SENSOR_LIGHT, 200,
+				      shub_light_channels, ARRAY_SIZE(shub_light_channels));
+	if (!ret)
+		ret = shub_add_sensor(h, SHUB_PROX, "bcm4775-prox", SENSOR_PROX, 200,
+				      shub_prox_channels, ARRAY_SIZE(shub_prox_channels));
+	if (!ret && android_bbd && h->board == &shub_r8s)
+		ret = shub_add_sensor(h, SHUB_GYRO, "bcm4775-gyro", SENSOR_GYRO, 100,
+				      shub_gyro_channels, ARRAY_SIZE(shub_gyro_channels));
+	return ret;
 }
 
 /* ---------------------------------------------------------------- GNSS */
@@ -2231,7 +2393,79 @@ static void shub_bbd_free(struct kref *ref)
 	struct shub_bbd *bbd = container_of(ref, struct shub_bbd, ref);
 
 	kfifo_free(&bbd->rx);
+	kfifo_free(&bbd->sensor_tx);
 	kfree(bbd);
+}
+
+static void shub_bbd_put(void *data)
+{
+	struct shub_bbd *bbd = data;
+
+	kref_put(&bbd->ref, shub_bbd_free);
+}
+
+/* Caller serializes changes to lhd's ready state with bbd->lock. */
+static void shub_bbd_stop_ssp(struct shub_bbd *bbd)
+{
+	struct shub *h = bbd->hub;
+	struct ssp_msg *msg;
+
+	mutex_lock(&h->io_lock);
+	WRITE_ONCE(h->ready, false);
+	reinit_completion(&h->booted);
+	bbd->generation++;
+	bbd->frame_len = 0;
+	bbd->sensor_frame = false;
+	h->in_frame = false;
+	h->esc = false;
+	list_for_each_entry(msg, &h->pending, list) {
+		msg->error = -EPIPE;
+		complete(&msg->done);
+	}
+	ssp_reset_parser(h);
+	mutex_lock(&bbd->sensor_tx_lock);
+	kfifo_reset(&bbd->sensor_tx);
+	mutex_unlock(&bbd->sensor_tx_lock);
+	mutex_unlock(&h->io_lock);
+}
+
+static void shub_bbd_init_ssp(struct work_struct *work)
+{
+	struct shub_bbd *bbd = container_of(work, struct shub_bbd, init_ssp);
+	unsigned int generation;
+	struct shub *h;
+	int ret, i;
+
+	mutex_lock(&bbd->lock);
+	h = bbd->hub;
+	generation = bbd->generation;
+	mutex_unlock(&bbd->lock);
+	if (!h || !READ_ONCE(h->ready))
+		return;
+	ret = shub_init_mcu(h);
+	mutex_lock(&bbd->lock);
+	if (!bbd->hub || bbd->generation != generation)
+		goto out;
+	if (ret) {
+		dev_warn_ratelimited(&h->spi->dev, "Android SSP init failed: %d\n", ret);
+		shub_bbd_stop_ssp(bbd);
+		goto out;
+	}
+	complete_all(&h->booted);
+	if (!h->compass_added && (h->present & BIT_ULL(SENSOR_MAG))) {
+		h->compass_added = true;
+		queue_work(system_freezable_wq, &h->compass_work);
+	}
+	mutex_unlock(&bbd->lock);
+	mutex_lock(&h->sens_lock);
+	for (i = 0; i < SHUB_NSENS; i++) {
+		if (h->sens[i].enabled && shub_sensor_set(&h->sens[i], true))
+			h->sens[i].enabled = false;
+	}
+	mutex_unlock(&h->sens_lock);
+	return;
+out:
+	mutex_unlock(&bbd->lock);
 }
 
 static void shub_bbd_transfer_error(struct shub_bbd *bbd, int error)
@@ -2310,8 +2544,10 @@ static int shub_bbd_release(struct inode *inode, struct file *file)
 	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, tty);
 
 	mutex_lock(&bbd->lock);
-	if (bbd->hub)
+	if (bbd->hub) {
+		shub_bbd_stop_ssp(bbd);
 		gpiod_set_value_cansleep(bbd->hub->mcu_req, 0);
+	}
 	bbd->opened = false;
 	mutex_unlock(&bbd->lock);
 	kref_put(&bbd->ref, shub_bbd_free);
@@ -2489,6 +2725,7 @@ static ssize_t mcu_power_store(struct device *dev, struct device_attribute *attr
 		ret = enable ? regulator_enable(h->vdd) : regulator_disable(h->vdd);
 		if (!ret) {
 			bbd->vdd_enabled = enable;
+			shub_bbd_stop_ssp(bbd);
 			kfifo_reset(&bbd->rx);
 			WRITE_ONCE(bbd->error, 0);
 			msleep(20);
@@ -2620,13 +2857,21 @@ static ssize_t shub_bbd_control_write(struct file *file, const char __user *buf,
 	if (!h) {
 		ret = -ENODEV;
 	} else if (!strcmp(command, "BBD:PassThru=1") || !strcmp(command, "SSI:PassThru=1")) {
+		shub_bbd_stop_ssp(bbd);
 		__pm_wakeup_event(h->ws, 10000);
 	} else if (!strcmp(command, "ESW:READY") || !strcmp(command, "BBD:PassThru=0") ||
 		   !strcmp(command, "SSI:PassThru=0")) {
 		__pm_relax(h->ws);
+		if (!strcmp(command, "ESW:READY") && !h->ready && bbd->vdd_enabled) {
+			mutex_lock(&h->io_lock);
+			WRITE_ONCE(h->ready, true);
+			mutex_unlock(&h->io_lock);
+			queue_work(system_freezable_wq, &bbd->init_ssp);
+		}
 		if (bbd->opened)
 			queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
 	} else if (!strcmp(command, "ESW:NOTREADY") || !strcmp(command, "ESW:CRASHED")) {
+		shub_bbd_stop_ssp(bbd);
 		kfifo_reset(&bbd->rx);
 		__pm_relax(h->ws);
 	} else if (!strncmp(command, "SSP:ANDROID_VERSION:", 20)) {
@@ -2663,28 +2908,94 @@ static const struct file_operations shub_bbd_control_fops = {
 	.poll = shub_bbd_control_poll,
 };
 
+static int shub_bbd_sensor_open(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, sensor);
+	int ret = 0;
+
+	mutex_lock(&bbd->lock);
+	if (bbd->hub)
+		kref_get(&bbd->ref);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&bbd->lock);
+	return ret ?: stream_open(inode, file);
+}
+
+static int shub_bbd_sensor_release(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, sensor);
+
+	shub_bbd_put(bbd);
+	return 0;
+}
+
+static ssize_t shub_bbd_sensor_read(struct file *file, char __user *buf,
+				   size_t count, loff_t *pos)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, sensor);
+	unsigned int copied = 0;
+	int ret;
+
+	if (!count)
+		return 0;
+	if (mutex_lock_interruptible(&bbd->sensor_tx_lock))
+		return -ERESTARTSYS;
+	if (!READ_ONCE(bbd->hub))
+		ret = -ENODEV;
+	else if (kfifo_is_empty(&bbd->sensor_tx) && (file->f_flags & O_NONBLOCK))
+		ret = -EAGAIN;
+	else
+		ret = kfifo_to_user(&bbd->sensor_tx, buf, min_t(size_t, count, BBD_RX_SIZE),
+				   &copied);
+	mutex_unlock(&bbd->sensor_tx_lock);
+	return copied ? (ssize_t)copied : ret;
+}
+
+static __poll_t shub_bbd_sensor_poll(struct file *file, poll_table *pt)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, sensor);
+
+	poll_wait(file, &bbd->wait, pt);
+	if (!READ_ONCE(bbd->hub))
+		return EPOLLERR | EPOLLHUP;
+	return kfifo_is_empty(&bbd->sensor_tx) ? 0 : EPOLLIN | EPOLLRDNORM;
+}
+
+static const struct file_operations shub_bbd_sensor_fops = {
+	.owner = THIS_MODULE,
+	.open = shub_bbd_sensor_open,
+	.release = shub_bbd_sensor_release,
+	.read = shub_bbd_sensor_read,
+	.poll = shub_bbd_sensor_poll,
+};
+
 static void shub_bbd_exit(struct shub *h)
 {
 	struct shub_bbd *bbd = h->bbd;
 
 	mutex_lock(&bbd->lock);
+	shub_bbd_stop_ssp(bbd);
 	WRITE_ONCE(bbd->hub, NULL);
 	mutex_unlock(&bbd->lock);
 	wake_up_interruptible(&bbd->wait);
 	misc_deregister(&bbd->tty);
 	misc_deregister(&bbd->patch);
 	misc_deregister(&bbd->control);
+	misc_deregister(&bbd->sensor);
 	device_unregister(bbd->gps_dev);
 	device_unregister(bbd->sensorhub_dev);
 	class_destroy(bbd->sec_class);
 	free_irq(h->irq, bbd);
 	cancel_delayed_work_sync(&bbd->receive);
+	cancel_work_sync(&bbd->init_ssp);
+	cancel_work_sync(&h->compass_work);
+	cancel_delayed_work_sync(&h->idle_work);
 	gpiod_set_value_cansleep(h->mcu_req, 0);
 	gpiod_set_value_cansleep(h->pwr_en, 0);
 	if (bbd->vdd_enabled)
 		regulator_disable(h->vdd);
 	wakeup_source_unregister(h->ws);
-	kref_put(&bbd->ref, shub_bbd_free);
 }
 
 static int shub_bbd_init(struct shub *h)
@@ -2700,12 +3011,24 @@ static int shub_bbd_init(struct shub *h)
 	if (!bbd)
 		return -ENOMEM;
 	kref_init(&bbd->ref);
+	ret = devm_add_action_or_reset(dev, shub_bbd_put, bbd);
+	if (ret)
+		return ret;
 	mutex_init(&bbd->lock);
+	mutex_init(&bbd->sensor_tx_lock);
+	mutex_init(&bbd->ssp_transfer_lock);
 	init_waitqueue_head(&bbd->wait);
 	INIT_DELAYED_WORK(&bbd->receive, shub_bbd_receive);
+	INIT_WORK(&bbd->init_ssp, shub_bbd_init_ssp);
 	ret = kfifo_alloc(&bbd->rx, BBD_RX_SIZE, GFP_KERNEL);
 	if (ret)
-		goto free;
+		return ret;
+	ret = kfifo_alloc(&bbd->sensor_tx, BBD_RX_SIZE, GFP_KERNEL);
+	if (ret)
+		return ret;
+	ret = shub_register_iio(h);
+	if (ret)
+		return ret;
 	bbd->vdd_enabled = true;
 	bbd->tty = (struct miscdevice) {
 		.minor = MISC_DYNAMIC_MINOR, .name = "ttyBCM", .parent = dev,
@@ -2718,6 +3041,10 @@ static int shub_bbd_init(struct shub *h)
 	bbd->control = (struct miscdevice) {
 		.minor = MISC_DYNAMIC_MINOR, .name = "bbd_control", .parent = dev,
 		.fops = &shub_bbd_control_fops, .mode = 0600,
+	};
+	bbd->sensor = (struct miscdevice) {
+		.minor = MISC_DYNAMIC_MINOR, .name = "bbd_sensor", .parent = dev,
+		.fops = &shub_bbd_sensor_fops, .mode = 0400,
 	};
 	h->ws = wakeup_source_register(dev, "bcm4775-bbd-patch");
 	if (!h->ws) {
@@ -2742,11 +3069,14 @@ static int shub_bbd_init(struct shub *h)
 	ret = misc_register(&bbd->control);
 	if (ret)
 		goto tty;
+	ret = misc_register(&bbd->sensor);
+	if (ret)
+		goto control;
 	bbd->sensorhub_dev = device_create_with_groups(bbd->sec_class, dev, 0, bbd,
 						       shub_bbd_sensorhub_groups, "sensorhub");
 	if (IS_ERR(bbd->sensorhub_dev)) {
 		ret = PTR_ERR(bbd->sensorhub_dev);
-		goto control;
+		goto sensor;
 	}
 	bbd->gps_dev = device_create_with_groups(bbd->sec_class, dev, 0, bbd,
 						 shub_bbd_gps_groups, "gps");
@@ -2758,6 +3088,8 @@ static int shub_bbd_init(struct shub *h)
 	}
 	ret = PTR_ERR(bbd->gps_dev);
 	device_unregister(bbd->sensorhub_dev);
+sensor:
+	misc_deregister(&bbd->sensor);
 control:
 	misc_deregister(&bbd->control);
 tty:
@@ -2773,7 +3105,6 @@ wakeup:
 	wakeup_source_unregister(h->ws);
 free:
 	h->bbd = NULL;
-	kref_put(&bbd->ref, shub_bbd_free);
 	return ret;
 }
 
@@ -2808,7 +3139,7 @@ static int shub_probe(struct spi_device *spi)
 	h->dlbuf = devm_kzalloc(dev, TL_MAX_PACKET, GFP_KERNEL);
 	h->rxq = devm_kzalloc(dev, SSI_BUF_LEN, GFP_KERNEL);
 	h->rxwork = devm_kzalloc(dev, SSI_BUF_LEN, GFP_KERNEL);
-	h->fbuf = devm_kzalloc(dev, TL_MAX_PACKET, GFP_KERNEL);
+	h->fbuf = devm_kzalloc(dev, TL_RX_FRAME_LEN, GFP_KERNEL);
 	h->ssp_buf = devm_kzalloc(dev, SSP_MAX_FRAME, GFP_KERNEL);
 	if (!h->txbuf || !h->rxbuf || !h->txframe || !h->rpcbuf || !h->sspbuf ||
 	    !h->dlbuf || !h->rxq || !h->rxwork || !h->fbuf || !h->ssp_buf)
@@ -2859,14 +3190,7 @@ static int shub_probe(struct spi_device *spi)
 	if (tl_crc((const u8 []){ 0x02, 0x80, 0x03, 0x00, 0x00, 0x00, 0x01 }, 7) != 0xb1)
 		dev_warn(dev, "TL CRC self-test failed\n");
 
-	ret = shub_add_sensor(h, SHUB_ACC, "bcm4775-accel", SENSOR_ACCEL, 100,
-			      shub_accel_channels, ARRAY_SIZE(shub_accel_channels));
-	if (!ret)
-		ret = shub_add_sensor(h, SHUB_LIGHT, "bcm4775-light", SENSOR_LIGHT, 200,
-				      shub_light_channels, ARRAY_SIZE(shub_light_channels));
-	if (!ret)
-		ret = shub_add_sensor(h, SHUB_PROX, "bcm4775-prox", SENSOR_PROX, 200,
-				      shub_prox_channels, ARRAY_SIZE(shub_prox_channels));
+	ret = shub_register_iio(h);
 	if (ret)
 		goto err_reg;
 
@@ -2928,15 +3252,14 @@ static void shub_remove(struct spi_device *spi)
 {
 	struct shub *h = spi_get_drvdata(spi);
 
+	spin_lock(&h->q_lock);
+	WRITE_ONCE(h->dying, true);
+	spin_unlock(&h->q_lock);
 	if (h->bbd) {
 		shub_bbd_exit(h);
 		return;
 	}
-
 	shub_gnss_exit(h);
-	spin_lock(&h->q_lock);
-	WRITE_ONCE(h->dying, true);
-	spin_unlock(&h->q_lock);
 	kthread_stop(h->thread);
 	cancel_work_sync(&h->compass_work);
 	cancel_delayed_work_sync(&h->idle_work);
