@@ -163,7 +163,7 @@ jobs:
           if [[ "$R8S_CHECKS_ONLY" == "true" ]]; then
             build_targets=("${dtbs[@]}" drivers/clk/samsung/clk-exynos990.o \
               drivers/mmc/host/dw_mmc-exynos.o drivers/video/fbdev/exynos/dpu30/decon_core.o \
-              drivers/net/dummy.o \
+              drivers/net/dummy.o net/netfilter/xt_quota2.o \
               drivers/dma-buf/{dma-heap,dma-resv,sync_file}.o drivers/iommu/exynos-iommu.o \
               drivers/media/platform/samsung/exynos-g2d/g2d.o \
               drivers/media/platform/samsung/exynos-mscl/mscl.o \
