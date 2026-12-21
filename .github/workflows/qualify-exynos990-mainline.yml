@@ -23,12 +23,15 @@ on:
       r8s_boot_test:
         type: boolean
         default: false
+      include_modules:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: exynos990-mainline-7-${{ github.sha }}-${{ inputs.r8s_boot_test || false }}
+  group: exynos990-mainline-7-${{ github.sha }}-${{ inputs.r8s_boot_test || false }}-${{ inputs.include_modules || false }}
   cancel-in-progress: true
 
 jobs:
@@ -38,6 +41,7 @@ jobs:
     timeout-minutes: 90
     env:
       R8S_BOOT_TEST: ${{ inputs.r8s_boot_test || false }}
+      BUILD_R8S_MODULES: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
     steps:
       - name: Checkout source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -81,7 +85,9 @@ jobs:
           grep -Fx "CONFIG_EXTRA_FIRMWARE=\"$firmware\"" "$build_dir/.config"
           for setting in CONFIG_ANDROID_BINDERFS=y CONFIG_SECURITY_SELINUX=y CONFIG_EROFS_FS=y \
                          CONFIG_F2FS_FS=y CONFIG_UNICODE=y CONFIG_SCSI_UFS_EXYNOS=y \
-                         CONFIG_CPUSETS_V1=y CONFIG_MEMCG_V1=y CONFIG_OVERLAY_FS=y; do
+                         CONFIG_CPUSETS_V1=y CONFIG_MEMCG_V1=y CONFIG_OVERLAY_FS=y \
+                         CONFIG_MMC_BLOCK=y CONFIG_MMC_DW_EXYNOS=y CONFIG_REGULATOR_S2MPS11=y \
+                         CONFIG_MFD_SYSCON=y; do
             grep -Fx "$setting" "$build_dir/.config"
           done
           while IFS= read -r setting; do
@@ -127,7 +133,7 @@ jobs:
           done <<< "$targets"
 
           build_targets=(Image "${dtbs[@]}")
-          if [[ "$R8S_BOOT_TEST" != "true" ]]; then
+          if [[ "$BUILD_R8S_MODULES" == "true" ]]; then
             build_targets+=(modules)
           fi
           make O="$build_dir" -j"$(nproc)" "${build_targets[@]}"
@@ -160,6 +166,14 @@ jobs:
           done <<< "$targets"
           if [[ "$R8S_BOOT_TEST" == "true" ]]; then
             board="$artifact/exynos990-r8s.dtb"
+            sd=/dwmmc2@132e0000
+            test "$(fdtget -t s "$board" /aliases mmc2)" = "$sd"
+            test "$(fdtget -t s "$board" "$sd" compatible)" = samsung,exynos990-dw-mshc
+            test "$(fdtget -t x "$board" "$sd" reg)" = '0 132e0000 0 2000'
+            test "$(fdtget -t u "$board" "$sd" interrupts)" = '0 313 4'
+            test "$(fdtget -t s "$board" "$sd" clock-names)" = 'biu ciu'
+            test "$(fdtget -t u "$board" "$sd" bus-width)" = 4
+            fdtget -t x "$board" "$sd" vmmc-supply "$sd" vqmmc-supply >/dev/null
             test "$(fdtget -t s "$board" /soc@0/isp@17330000 status)" = disabled
             for node in /soc@0/csis@17070000 /soc@0/video-codec@186d0000 /i2c-cam-uw/camera@2d; do
               test "$(fdtget -t s -d okay "$board" "$node" status)" = okay
@@ -206,8 +220,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Stage the r8s Android modules with their dependencies
-        if: ${{ !inputs.r8s_boot_test }}
+      - name: Checkout the pinned SM-G780F sensor hub firmware source
+        if: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: a9dc6ff0cf9b0f852ccd420ff5319737d4e0d8ab
+          path: r8s-stock-source
+          sparse-checkout-cone-mode: false
+          sparse-checkout: drivers/sensorhub/brcm/bbdpl/r_os/bbd_patch_file_r8.h
+          persist-credentials: false
+
+      - name: Stage the r8s Android modules with their dependencies and firmware
+        if: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
         shell: bash
         run: |
           export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -218,12 +242,26 @@ jobs:
           modules="$GITHUB_WORKSPACE/r8s-android-modules"
           python3 scripts/sleepyhead/stage-modules.py "$installed/lib/modules/$release" \
             scripts/sleepyhead/r8s.modules "$modules/lib/modules"
+          shopt -s nullglob
+          for module in "$modules"/lib/modules/*.ko; do
+            vermagic="$(modinfo -F vermagic "$module")"
+            if [[ "${vermagic%% *}" != "$release" ]]; then
+              echo "::error file=$module::Module does not match kernel release $release"
+              exit 1
+            fi
+          done
           printf '%s\n' "$release" > "$modules/kernel.release"
           printf '%s\n' "$GITHUB_SHA" > "$modules/source-commit"
-          (cd "$modules" && sha256sum kernel.release source-commit lib/modules/* > SHA256SUMS)
+          install -m 644 "$build_dir/.config" "$modules/kernel.config"
+          python3 scripts/sleepyhead/extract-r8s-sensorhub-patch.py \
+            r8s-stock-source/drivers/sensorhub/brcm/bbdpl/r_os/bbd_patch_file_r8.h \
+            "$modules/firmware/brcm/bcm4775b1-shub-r8s.patch"
+          git -C r8s-stock-source rev-parse HEAD > "$modules/firmware-source-commit"
+          (cd "$modules" && sha256sum kernel.release source-commit kernel.config \
+            firmware-source-commit firmware/brcm/* lib/modules/* > SHA256SUMS)
 
       - name: Upload the r8s module bundle
-        if: ${{ !inputs.r8s_boot_test }}
+        if: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: r8s-kernel7-android-modules

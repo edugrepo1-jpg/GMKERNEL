@@ -8,6 +8,11 @@ on:
       - scripts/sleepyhead/prepare-android-shim.py
       - scripts/sleepyhead/r8s-android.its
   workflow_dispatch:
+    inputs:
+      include_modules:
+        description: Compile and validate the matching r8s modules as a separate artifact
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ jobs:
     uses: ./.github/workflows/qualify-exynos990-mainline.yml
     with:
       r8s_boot_test: true
+      include_modules: ${{ inputs.include_modules || false }}
 
   shim:
     name: Compile the r8s shim and package Boot and DTBO
