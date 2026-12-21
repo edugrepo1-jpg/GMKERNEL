@@ -173,7 +173,7 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          package=dist/Sleepyhead-Kernel7-r8s-test.zip
+          package=dist/Sleepyhead-Kernel7-r8s-hardware-test.zip
           python3 sleepyhead/scripts/sleepyhead/build-kernel-zip.py \
             --model r8s android-boot-test kernel7/Image "$package"
 
@@ -182,7 +182,7 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile
 
-          with ZipFile("dist/Sleepyhead-Kernel7-r8s-test.zip") as package:
+          with ZipFile("dist/Sleepyhead-Kernel7-r8s-hardware-test.zip") as package:
               if package.testzip() is not None:
                   raise SystemExit("Invalid ZIP entry CRC")
               if package.read("files/devices.tsv") != b"r8s SM-G780F G780F\n":
@@ -208,7 +208,7 @@ jobs:
           from pathlib import Path
           from zipfile import ZIP_DEFLATED, ZipFile
 
-          with ZipFile("Sleepyhead-Kernel7-r8s-test.zip", "a", compression=ZIP_DEFLATED) as package:
+          with ZipFile("Sleepyhead-Kernel7-r8s-hardware-test.zip", "a", compression=ZIP_DEFLATED) as package:
               for notice in sorted(Path("licenses").iterdir()):
                   package.write(notice)
           PY
@@ -216,14 +216,14 @@ jobs:
           git -C samsung-template rev-parse HEAD > dist/samsung-source-commit
           install -m 644 boot-shim/u-boot.source-tree dist/u-boot.source-tree
           printf '%s\n' "$GITHUB_RUN_ID" > dist/qualification-run
-          (cd dist && sha256sum Sleepyhead-Kernel7-r8s-test.zip source-commit kernel.config \
+          (cd dist && sha256sum Sleepyhead-Kernel7-r8s-hardware-test.zip source-commit kernel.config \
             samsung-source-commit u-boot.source-tree qualification-run linux-firmware-commit \
             licenses/* > SHA256SUMS)
 
       - name: Upload the r8s recovery test ZIP
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: sleepyhead-kernel7-r8s-boot-test
+          name: sleepyhead-kernel7-r8s-hardware-test
           path: dist/
           if-no-files-found: error
           retention-days: 14
