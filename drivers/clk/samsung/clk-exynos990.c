@@ -3529,10 +3529,13 @@ static const unsigned long g2d_clk_regs[] __initconst = {
 };
 
 PNAME(mout_g2d_mscl_user_p) = { "oscclk", "dout_cmu_g2d_mscl" };
+PNAME(mout_g2d_core_user_p) = { "oscclk", "dout_cmu_g2d_g2d" };
 
 static const struct samsung_mux_clock g2d_mux_clks[] __initconst = {
 	MUX(CLK_MOUT_G2D_MSCL_USER, "mout_g2d_mscl_user", mout_g2d_mscl_user_p,
 	    0x0610, 4, 1),
+	MUX(CLK_MOUT_G2D_CORE_USER, "mout_g2d_core_user", mout_g2d_core_user_p,
+	    0x0600, 4, 1),
 };
 
 static const struct samsung_div_clock g2d_div_clks[] __initconst = {
@@ -3556,6 +3559,24 @@ static const struct samsung_gate_clock g2d_gate_clks[] __initconst = {
 	     0x2074, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_G2D_BUSP_AXI, "gout_g2d_busp_axi", "dout_g2d_busp",
 	     0x2020, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_CORE_ACLK, "gout_g2d_core_aclk", "mout_g2d_core_user",
+	     0x2014, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_CORE_RSTNSYNC, "gout_g2d_core_rstnsync", "mout_g2d_core_user",
+	     0x206c, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_PORT0_ACEL, "gout_g2d_port0_acel", "mout_g2d_core_user",
+	     0x2024, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_PORT1_ACEL, "gout_g2d_port1_acel", "mout_g2d_core_user",
+	     0x2028, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_PORT0_SYSMMU_S1, "gout_g2d_port0_sysmmu_s1", "mout_g2d_core_user",
+	     0x2078, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_PORT0_SYSMMU_S2, "gout_g2d_port0_sysmmu_s2", "mout_g2d_core_user",
+	     0x207c, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_PORT1_SYSMMU_S1, "gout_g2d_port1_sysmmu_s1", "mout_g2d_core_user",
+	     0x2080, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_PORT1_SYSMMU_S2, "gout_g2d_port1_sysmmu_s2", "mout_g2d_core_user",
+	     0x2084, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_CORE_PCLK, "gout_g2d_core_pclk", "dout_g2d_busp",
+	     0x200c, 21, CLK_IGNORE_UNUSED, 0),
 };
 
 static const struct samsung_cmu_info g2d_cmu_info __initconst = {
@@ -3565,7 +3586,7 @@ static const struct samsung_cmu_info g2d_cmu_info __initconst = {
 	.nr_div_clks = ARRAY_SIZE(g2d_div_clks),
 	.gate_clks = g2d_gate_clks,
 	.nr_gate_clks = ARRAY_SIZE(g2d_gate_clks),
-	.nr_clk_ids = CLK_GOUT_G2D_BUSP_AXI + 1,
+	.nr_clk_ids = CLK_GOUT_G2D_CORE_PCLK + 1,
 	.clk_regs = g2d_clk_regs,
 	.nr_clk_regs = ARRAY_SIZE(g2d_clk_regs),
 	.clk_name = "bus",

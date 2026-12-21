@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_EXYNOS990_G2D
+	bool "Samsung Exynos 990 G2D command queue"
+	depends on 64BIT && ARCH_EXYNOS && EXYNOS_IOMMU
+	select DMA_SHARED_BUFFER
+	select SYNC_FILE
+	help
+	  Enable the non-protected RGB graphics accelerator for Samsung
+	  Android userspace through the G2D version 1 DMA-BUF interface.

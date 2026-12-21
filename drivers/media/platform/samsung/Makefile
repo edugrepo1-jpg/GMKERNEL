@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
+obj-y += exynos-g2d/
 obj-y += exynos-gsc/
 obj-y += exynos-mscl/
 obj-y += exynos990-csis/

@@ -161,6 +161,7 @@ jobs:
           if [[ "$R8S_CHECKS_ONLY" == "true" ]]; then
             build_targets=("${dtbs[@]}" drivers/clk/samsung/clk-exynos990.o \
               drivers/mmc/host/dw_mmc-exynos.o drivers/video/fbdev/exynos/dpu30/decon_core.o \
+              drivers/media/platform/samsung/exynos-g2d/g2d.o \
               drivers/media/platform/samsung/exynos-mscl/mscl.o \
               drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \
               drivers/tty/serial/{samsung_tty,samsung_bt}.o \
@@ -229,6 +230,20 @@ jobs:
             test "$(fdtget -t u "$board" "$mscl" interrupts)" = '0 289 4'
             test "$(fdtget -t x "$board" /soc@0/iommu@18b90000 reg)" = '18b90000 9000'
             fdtget -t x "$board" "$mscl" iommus "$mscl" power-domains >/dev/null
+            g2d=/soc@0/accelerator@18a40000
+            test "$(fdtget -t s "$board" "$g2d" compatible)" = samsung,exynos990-g2d
+            test "$(fdtget -t x "$board" "$g2d" reg)" = '18a40000 a000'
+            test "$(fdtget -t u "$board" "$g2d" interrupts)" = '0 286 4'
+            test "$(fdtget -t s "$board" "$g2d" clock-names)" = 'gate core-reset port0 port1 core-pclk busp-reset busp'
+            read -r g2d_dma0 g2d_dma1 <<< "$(fdtget -t x "$board" "$g2d" iommus)"
+            for port in 18a80000:290 18ab0000:293; do
+              mmu="/soc@0/iommu@${port%:*}"
+              test "$(fdtget -t x "$board" "$mmu" reg)" = "${port%:*} 9000"
+              test "$(fdtget -t u "$board" "$mmu" interrupts)" = "0 ${port#*:} 4"
+              test "$(fdtget -t x "$board" "$mmu" power-domains)" = "$(fdtget -t x "$board" "$g2d" power-domains)"
+            done
+            test "$g2d_dma0" = "$(fdtget -t x "$board" /soc@0/iommu@18a80000 phandle)"
+            test "$g2d_dma1" = "$(fdtget -t x "$board" /soc@0/iommu@18ab0000 phandle)"
             hub_bus=/soc@0/usi@106500c0/spi@10650000
             hub="$hub_bus/sensorhub@0"
             test "$(fdtget -t s "$board" /aliases spi14)" = "$hub_bus"

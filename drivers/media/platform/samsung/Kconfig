@@ -2,6 +2,7 @@
 
 comment "Samsung media platform drivers"
 
+source "drivers/media/platform/samsung/exynos-g2d/Kconfig"
 source "drivers/media/platform/samsung/exynos-gsc/Kconfig"
 source "drivers/media/platform/samsung/exynos-mscl/Kconfig"
 source "drivers/media/platform/samsung/exynos990-csis/Kconfig"

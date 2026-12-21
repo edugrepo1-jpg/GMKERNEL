@@ -75,10 +75,12 @@ allOf:
           items:
             - description: External reference clock (26 MHz)
             - description: MSCL functional clock (from CMU_TOP)
+            - description: G2D functional clock (from CMU_TOP)
         clock-names:
           items:
             - const: oscclk
             - const: bus
+            - const: g2d
       required:
         - power-domains
 
