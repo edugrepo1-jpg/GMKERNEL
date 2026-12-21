@@ -178,6 +178,8 @@ jobs:
             test "$(fdtget -t x "$board" /abox@18c50000 reg)" = '0 18c50000 0 10000 0 18c10000 0 10000 0 18d00000 0 78c00 0 18ce0000 0 10000'
             test "$(fdtget -t x "$board" /mailbox@155a0000 reg)" = '0 155a0000 0 1000'
             test "$(fdtget -t x "$board" /vts@15510000 reg)" = '0 15510000 0 1004 0 15420000 0 10010 0 15570000 0 8 0 155d0000 0 8 0 15600000 0 101400 0 155f0000 0 50'
+            test "$(fdtget -t x "$board" /reserved-memory/audio@f7fb0000 reg)" = '0 f7fb0000 0 50000'
+            test "$(fdtget -t x "$board" /reserved-memory/audio@f8000000 reg)" = '0 f8000000 0 2a00000'
             test "$(fdtget -t s "$board" /soc@0/audio-controller@18c50000 status)" = disabled
             test "$(fdtget -t s "$board" /soc@0/audio-codec@15340000 status)" = disabled
             fdtget -t x "$board" /sound MICBIAS1-supply
