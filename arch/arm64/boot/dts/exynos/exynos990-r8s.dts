@@ -27,6 +27,7 @@
 		spi1 = &spi_14;
 		mmc2 = &microsd;
 		serial1 = &serial_1;
+		scaler0 = &mscl;
 		/*
 		 * Fixed I2C bus numbers, as they came up in address order before
 		 * the NFC's bus: the charger stays on i2c-0 for userspace tools.

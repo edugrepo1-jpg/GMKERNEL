@@ -6,6 +6,52 @@
  */
 
 &soc {
+	pd_g2d: power-domain@15862280 {
+		compatible = "samsung,exynos990-pd";
+		reg = <0x15862280 0x20>;
+		#power-domain-cells = <0>;
+		samsung,tzpc-base = <0x18a10204>;
+		label = "G2D";
+	};
+
+	cmu_g2d: clock-controller@18a00000 {
+		compatible = "samsung,exynos990-cmu-g2d";
+		reg = <0x18a00000 0x8000>;
+		#clock-cells = <1>;
+		clocks = <&oscclk>, <&cmu_top CLK_DOUT_CMU_G2D_MSCL>;
+		clock-names = "oscclk", "bus";
+		assigned-clocks = <&cmu_g2d CLK_MOUT_G2D_MSCL_USER>;
+		assigned-clock-parents = <&cmu_top CLK_DOUT_CMU_G2D_MSCL>;
+		power-domains = <&pd_g2d>;
+	};
+
+	sysmmu_mscl: iommu@18b90000 {
+		compatible = "samsung,exynos-sysmmu";
+		reg = <0x18b90000 0x9000>;
+		interrupts = <GIC_SPI 296 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_g2d CLK_GOUT_G2D_MSCL_SYSMMU_S1>,
+			 <&cmu_g2d CLK_GOUT_G2D_MSCL_SYSMMU_S2>;
+		clock-names = "aclk", "pclk";
+		power-domains = <&pd_g2d>;
+		#iommu-cells = <0>;
+	};
+
+	mscl: scaler@18b10000 {
+		compatible = "samsung,exynos990-mscl";
+		reg = <0x18b10000 0x3000>;
+		interrupts = <GIC_SPI 289 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_g2d CLK_GOUT_G2D_MSCL_ACLK>,
+			 <&cmu_g2d CLK_GOUT_G2D_MSCL_ACEL>,
+			 <&cmu_g2d CLK_GOUT_G2D_MSCL_XIU>,
+			 <&cmu_g2d CLK_GOUT_G2D_MSCL_RSTNSYNC>,
+			 <&cmu_g2d CLK_GOUT_G2D_BUSP_RSTNSYNC>,
+			 <&cmu_g2d CLK_GOUT_G2D_BUSP_AXI>;
+		clock-names = "gate", "acel", "xiu", "reset-mscl", "reset-busp", "busp";
+		dma-coherent;
+		iommus = <&sysmmu_mscl>;
+		power-domains = <&pd_g2d>;
+	};
+
 	pd_media_csis: power-domain@15861d80 {
 		compatible = "samsung,exynos990-pd";
 		reg = <0x15861d80 0x20>;

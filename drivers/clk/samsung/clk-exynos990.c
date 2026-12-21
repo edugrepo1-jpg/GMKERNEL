@@ -3514,3 +3514,84 @@ static int __init exynos990_cmu_csis_init(void)
 }
 
 subsys_initcall(exynos990_cmu_csis_init);
+
+/* CMU_G2D, including the MSCL path that shares the domain. */
+static const unsigned long g2d_clk_regs[] __initconst = {
+	0x1800, 0x0610, 0x0600,
+	/* PMU-CAL QCH and MEMPG save list. */
+	0x303c, 0x3040, 0x3044, 0x3048, 0x304c, 0x3050, 0x3054, 0x3058,
+	0x305c, 0x3060, 0x3064, 0x3068, 0x306c, 0x3070, 0x3074, 0x3078,
+	0x307c, 0x3080, 0x3084, 0x3088, 0x308c, 0x3090, 0x3094, 0x3098,
+	0x309c, 0x30a0,
+	0x3000, 0x3004, 0x3008, 0x300c, 0x3010, 0x3014, 0x3018, 0x301c,
+	0x3020, 0x3024, 0x3028,
+	0x0800,
+};
+
+PNAME(mout_g2d_mscl_user_p) = { "oscclk", "dout_cmu_g2d_mscl" };
+
+static const struct samsung_mux_clock g2d_mux_clks[] __initconst = {
+	MUX(CLK_MOUT_G2D_MSCL_USER, "mout_g2d_mscl_user", mout_g2d_mscl_user_p,
+	    0x0610, 4, 1),
+};
+
+static const struct samsung_div_clock g2d_div_clks[] __initconst = {
+	DIV(CLK_DOUT_G2D_BUSP, "dout_g2d_busp", "mout_g2d_mscl_user", 0x1800, 0, 3),
+};
+
+static const struct samsung_gate_clock g2d_gate_clks[] __initconst = {
+	GATE(CLK_GOUT_G2D_MSCL_ACLK, "gout_g2d_mscl_aclk", "mout_g2d_mscl_user",
+	     0x2030, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_MSCL_SYSMMU_S1, "gout_g2d_mscl_sysmmu_s1", "mout_g2d_mscl_user",
+	     0x2088, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_MSCL_SYSMMU_S2, "gout_g2d_mscl_sysmmu_s2", "mout_g2d_mscl_user",
+	     0x208c, 21, 0, 0),
+	GATE(CLK_GOUT_G2D_MSCL_ACEL, "gout_g2d_mscl_acel", "mout_g2d_mscl_user",
+	     0x202c, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_MSCL_XIU, "gout_g2d_mscl_xiu", "mout_g2d_mscl_user",
+	     0x2098, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_MSCL_RSTNSYNC, "gout_g2d_mscl_rstnsync", "mout_g2d_mscl_user",
+	     0x2070, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_BUSP_RSTNSYNC, "gout_g2d_busp_rstnsync", "dout_g2d_busp",
+	     0x2074, 21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_G2D_BUSP_AXI, "gout_g2d_busp_axi", "dout_g2d_busp",
+	     0x2020, 21, CLK_IGNORE_UNUSED, 0),
+};
+
+static const struct samsung_cmu_info g2d_cmu_info __initconst = {
+	.mux_clks = g2d_mux_clks,
+	.nr_mux_clks = ARRAY_SIZE(g2d_mux_clks),
+	.div_clks = g2d_div_clks,
+	.nr_div_clks = ARRAY_SIZE(g2d_div_clks),
+	.gate_clks = g2d_gate_clks,
+	.nr_gate_clks = ARRAY_SIZE(g2d_gate_clks),
+	.nr_clk_ids = CLK_GOUT_G2D_BUSP_AXI + 1,
+	.clk_regs = g2d_clk_regs,
+	.nr_clk_regs = ARRAY_SIZE(g2d_clk_regs),
+	.clk_name = "bus",
+};
+
+static const struct of_device_id exynos990_cmu_g2d_of_match[] = {
+	{ .compatible = "samsung,exynos990-cmu-g2d", .data = &g2d_cmu_info },
+	{ }
+};
+
+static struct platform_driver exynos990_cmu_g2d_driver = {
+	.driver = {
+		.name = "exynos990-cmu-g2d",
+		.of_match_table = exynos990_cmu_g2d_of_match,
+		.pm = &exynos990_cmu_mfc0_pm_ops,
+	},
+};
+
+static int __init exynos990_cmu_g2d_probe(struct platform_device *pdev)
+{
+	return exynos_arm64_register_cmu_pm(pdev, false);
+}
+
+static int __init exynos990_cmu_g2d_init(void)
+{
+	return platform_driver_probe(&exynos990_cmu_g2d_driver, exynos990_cmu_g2d_probe);
+}
+
+subsys_initcall(exynos990_cmu_g2d_init);
