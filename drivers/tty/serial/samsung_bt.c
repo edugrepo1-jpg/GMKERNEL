@@ -274,7 +274,9 @@ static struct attribute *samsung_bt_attrs[] = {
 	&dev_attr_extldo.attr,
 	NULL,
 };
-ATTRIBUTE_GROUPS(samsung_bt);
+static const struct attribute_group samsung_bt_group = {
+	.attrs = samsung_bt_attrs,
+};
 
 static int samsung_bt_register(struct samsung_uart_bt *bt)
 {
@@ -314,7 +316,7 @@ static int samsung_bt_register(struct samsung_uart_bt *bt)
 			       IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING, "bt_host_wake", bt);
 	if (ret)
 		return ret;
-	ret = devm_device_add_groups(dev, samsung_bt_groups);
+	ret = devm_device_add_group(dev, &samsung_bt_group);
 	if (ret)
 		return ret;
 
