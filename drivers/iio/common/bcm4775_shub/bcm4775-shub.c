@@ -134,6 +134,10 @@ module_param(ap_sleep_signal, bool, 0644);
 MODULE_PARM_DESC(ap_sleep_signal,
 		 "Tell the hub about suspend and resume the way stock does");
 
+static bool android_bbd;
+module_param(android_bbd, bool, 0400);
+MODULE_PARM_DESC(android_bbd, "Use the r8s Android BBD transport instead of kernel TL/SSP");
+
 static u8 tl_crc_table[256];
 
 /* bytes of data in a BYPASS_DATA item, per sensor type (stock sensor_list.h) */
@@ -255,6 +259,8 @@ struct shub_sensor {
 
 enum { SHUB_ACC, SHUB_LIGHT, SHUB_PROX, SHUB_MAG, SHUB_NSENS };
 
+struct shub_bbd;
+
 struct shub {
 	struct spi_device *spi;
 	struct gpio_desc *pwr_en, *mcu_req, *mcu_resp, *ap_sleep, *host_req;
@@ -344,6 +350,21 @@ struct shub {
 
 	struct shub_gnss *gnss;	/* under io_lock */
 	bool gnss_on;		/* GNSS switched on (RPC 28 [01]); under io_lock */
+	struct shub_bbd *bbd;
+};
+
+struct shub_bbd {
+	struct shub *hub;
+	struct miscdevice tty;
+	struct miscdevice patch;
+	struct mutex lock;
+	struct kref ref;
+	struct delayed_work receive;
+	wait_queue_head_t wait;
+	struct kfifo rx;
+	bool opened;
+	bool suspended;
+	int error;
 };
 
 enum { SSP_HDR, SSP_READ, SSP_FRAME };
@@ -374,6 +395,14 @@ static void shub_rx_bytes(struct shub *h, const u8 *p, unsigned int n);
  */
 static void shub_rx_queue(struct shub *h, const u8 *p, unsigned int n)
 {
+	struct shub_bbd *bbd = h->bbd;
+
+	if (bbd) {
+		if (kfifo_in(&bbd->rx, p, n) != n)
+			WRITE_ONCE(bbd->error, -EOVERFLOW);
+		wake_up_interruptible(&bbd->wait);
+		return;
+	}
 	if (h->rxq_len + n > SSI_BUF_LEN) {
 		dev_warn_ratelimited(&h->spi->dev, "rx backlog full, dropping %u\n", n);
 		return;
@@ -399,7 +428,8 @@ static void shub_rx_deliver(struct shub *h)
 }
 
 /* bcm_ssi_tx: write, then resend what flow control says the chip missed */
-static int shub_ssi_write(struct shub *h, const u8 *data, unsigned int m)
+static int shub_ssi_send(struct shub *h, const u8 *data, unsigned int m,
+			 unsigned int *completed)
 {
 	unsigned int tries, nread, bw;
 	int ret;
@@ -419,7 +449,9 @@ static int shub_ssi_write(struct shub *h, const u8 *data, unsigned int m)
 		if (nread)
 			shub_rx_queue(h, h->rxbuf + 3, min(nread, m));
 		bw = get_unaligned_le16(h->rxbuf + 3 + m);
-		if (bw >= m) {
+		bw = min(bw, m);
+		*completed += bw;
+		if (bw == m) {
 			shub_rx_deliver(h);
 			return 0;
 		}
@@ -428,6 +460,13 @@ static int shub_ssi_write(struct shub *h, const u8 *data, unsigned int m)
 	}
 	shub_rx_deliver(h);
 	return -EIO;
+}
+
+static int shub_ssi_write(struct shub *h, const u8 *data, unsigned int m)
+{
+	unsigned int completed = 0;
+
+	return shub_ssi_send(h, data, m, &completed);
 }
 
 /* bcm_ssi_rx: returns bytes received, 0 if the chip had nothing */
@@ -2176,6 +2215,297 @@ static void shub_gnss_exit(struct shub *h)
 	kref_put(&g->ref, shub_gnss_free);
 }
 
+/* Android lhd owns TL in this mode. The kernel only handles SSI framing. */
+#define BBD_RX_SIZE		(32 * 1024)
+#define BBD_RECEIVE_BUDGET	16
+
+static void shub_bbd_free(struct kref *ref)
+{
+	struct shub_bbd *bbd = container_of(ref, struct shub_bbd, ref);
+
+	kfifo_free(&bbd->rx);
+	kfree(bbd);
+}
+
+static void shub_bbd_receive(struct work_struct *work)
+{
+	struct shub_bbd *bbd = container_of(to_delayed_work(work),
+					   struct shub_bbd, receive);
+	struct shub *h;
+	int ret = 0;
+	unsigned int i;
+
+	mutex_lock(&bbd->lock);
+	h = bbd->hub;
+	if (!h || !bbd->opened || bbd->suspended ||
+	    !gpiod_get_value_cansleep(h->host_req))
+		goto out;
+	if (!shub_hello(h)) {
+		ret = -ETIMEDOUT;
+	} else {
+		for (i = 0; i < BBD_RECEIVE_BUDGET; i++) {
+			ret = shub_ssi_read(h);
+			if (ret <= 0 || !gpiod_get_value_cansleep(h->host_req))
+				break;
+		}
+		if (i == BBD_RECEIVE_BUDGET)
+			queue_delayed_work(system_freezable_wq, &bbd->receive, 1);
+	}
+	gpiod_set_value_cansleep(h->mcu_req, 0);
+	if (ret < 0) {
+		WRITE_ONCE(bbd->error, ret);
+		wake_up_interruptible(&bbd->wait);
+	}
+out:
+	mutex_unlock(&bbd->lock);
+}
+
+static irqreturn_t shub_bbd_irq(int irq, void *data)
+{
+	struct shub_bbd *bbd = data;
+
+	queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
+	return IRQ_HANDLED;
+}
+
+static int shub_bbd_open(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, tty);
+	struct shub *h;
+	int ret = 0;
+
+	mutex_lock(&bbd->lock);
+	h = bbd->hub;
+	if (!h) {
+		ret = -ENODEV;
+	} else if (bbd->opened) {
+		ret = -EBUSY;
+	} else if (bbd->suspended) {
+		ret = -EAGAIN;
+	} else {
+		kfifo_reset(&bbd->rx);
+		WRITE_ONCE(bbd->error, 0);
+		gpiod_set_value_cansleep(h->pwr_en, 1);
+		msleep(20);
+		kref_get(&bbd->ref);
+		bbd->opened = true;
+		queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
+	}
+	mutex_unlock(&bbd->lock);
+	return ret ?: stream_open(inode, file);
+}
+
+static int shub_bbd_release(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, tty);
+
+	mutex_lock(&bbd->lock);
+	if (bbd->hub) {
+		gpiod_set_value_cansleep(bbd->hub->mcu_req, 0);
+		gpiod_set_value_cansleep(bbd->hub->pwr_en, 0);
+	}
+	bbd->opened = false;
+	mutex_unlock(&bbd->lock);
+	kref_put(&bbd->ref, shub_bbd_free);
+	return 0;
+}
+
+static ssize_t shub_bbd_read(struct file *file, char __user *buf, size_t count,
+			    loff_t *pos)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, tty);
+	unsigned int copied = 0;
+	int ret;
+
+	if (!count)
+		return 0;
+	for (;;) {
+		if (mutex_lock_interruptible(&bbd->lock))
+			return -ERESTARTSYS;
+		if (bbd->error) {
+			ret = bbd->error;
+			WRITE_ONCE(bbd->error, 0);
+		} else if (!bbd->hub) {
+			ret = -ENODEV;
+		} else if (!kfifo_is_empty(&bbd->rx)) {
+			ret = kfifo_to_user(&bbd->rx, buf, min_t(size_t, count, BBD_RX_SIZE),
+					   &copied);
+		} else {
+			ret = -EAGAIN;
+		}
+		mutex_unlock(&bbd->lock);
+		if (ret != -EAGAIN || (file->f_flags & O_NONBLOCK))
+			return copied ? (ssize_t)copied : ret;
+		ret = wait_event_interruptible(bbd->wait, !kfifo_is_empty(&bbd->rx) ||
+					       !READ_ONCE(bbd->hub) || READ_ONCE(bbd->error));
+		if (ret)
+			return ret;
+	}
+}
+
+static ssize_t shub_bbd_write(struct file *file, const char __user *buf,
+			     size_t count, loff_t *pos)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, tty);
+	unsigned int completed = 0;
+	struct shub *h;
+	ssize_t ret;
+	u8 *bytes;
+
+	if (!count)
+		return 0;
+	count = min_t(size_t, count, SSI_BUF_LEN - 5);
+	bytes = memdup_user(buf, count);
+	if (IS_ERR(bytes))
+		return PTR_ERR(bytes);
+	if (mutex_lock_interruptible(&bbd->lock)) {
+		ret = -ERESTARTSYS;
+		goto free;
+	}
+	h = bbd->hub;
+	if (!h) {
+		ret = -ENODEV;
+	} else if (bbd->suspended) {
+		ret = -EAGAIN;
+	} else {
+		ret = shub_hello(h) ? shub_ssi_send(h, bytes, count, &completed) : -ETIMEDOUT;
+		gpiod_set_value_cansleep(h->mcu_req, 0);
+		if (gpiod_get_value_cansleep(h->host_req))
+			queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
+	}
+	mutex_unlock(&bbd->lock);
+free:
+	kfree(bytes);
+	return completed ? completed : ret;
+}
+
+static __poll_t shub_bbd_poll(struct file *file, poll_table *pt)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, tty);
+	__poll_t events = 0;
+
+	poll_wait(file, &bbd->wait, pt);
+	if (!READ_ONCE(bbd->hub))
+		return EPOLLHUP | EPOLLERR;
+	if (!READ_ONCE(bbd->suspended))
+		events |= EPOLLOUT | EPOLLWRNORM;
+	if (!kfifo_is_empty(&bbd->rx) || READ_ONCE(bbd->error))
+		events |= EPOLLIN | EPOLLRDNORM;
+	return events;
+}
+
+static const struct file_operations shub_bbd_tty_fops = {
+	.owner = THIS_MODULE,
+	.open = shub_bbd_open,
+	.release = shub_bbd_release,
+	.read = shub_bbd_read,
+	.write = shub_bbd_write,
+	.poll = shub_bbd_poll,
+};
+
+static int shub_bbd_patch_open(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, patch);
+	const struct firmware *fw;
+	struct shub *h;
+	int ret;
+
+	mutex_lock(&bbd->lock);
+	h = bbd->hub;
+	ret = h ? request_firmware_direct(&fw, h->fw_name, &h->spi->dev) : -ENODEV;
+	mutex_unlock(&bbd->lock);
+	if (ret)
+		return ret;
+	file->private_data = (void *)fw;
+	return nonseekable_open(inode, file);
+}
+
+static ssize_t shub_bbd_patch_read(struct file *file, char __user *buf,
+				  size_t count, loff_t *pos)
+{
+	const struct firmware *fw = file->private_data;
+
+	return simple_read_from_buffer(buf, count, pos, fw->data, fw->size);
+}
+
+static int shub_bbd_patch_release(struct inode *inode, struct file *file)
+{
+	release_firmware(file->private_data);
+	return 0;
+}
+
+static const struct file_operations shub_bbd_patch_fops = {
+	.owner = THIS_MODULE,
+	.open = shub_bbd_patch_open,
+	.release = shub_bbd_patch_release,
+	.read = shub_bbd_patch_read,
+};
+
+static void shub_bbd_exit(struct shub *h)
+{
+	struct shub_bbd *bbd = h->bbd;
+
+	mutex_lock(&bbd->lock);
+	WRITE_ONCE(bbd->hub, NULL);
+	mutex_unlock(&bbd->lock);
+	wake_up_interruptible(&bbd->wait);
+	misc_deregister(&bbd->tty);
+	misc_deregister(&bbd->patch);
+	free_irq(h->irq, bbd);
+	cancel_delayed_work_sync(&bbd->receive);
+	gpiod_set_value_cansleep(h->mcu_req, 0);
+	gpiod_set_value_cansleep(h->pwr_en, 0);
+	kref_put(&bbd->ref, shub_bbd_free);
+}
+
+static int shub_bbd_init(struct shub *h)
+{
+	struct device *dev = &h->spi->dev;
+	struct shub_bbd *bbd;
+	int ret;
+
+	h->irq = gpiod_to_irq(h->host_req);
+	if (h->irq < 0)
+		return h->irq;
+	bbd = kzalloc(sizeof(*bbd), GFP_KERNEL);
+	if (!bbd)
+		return -ENOMEM;
+	kref_init(&bbd->ref);
+	mutex_init(&bbd->lock);
+	init_waitqueue_head(&bbd->wait);
+	INIT_DELAYED_WORK(&bbd->receive, shub_bbd_receive);
+	ret = kfifo_alloc(&bbd->rx, BBD_RX_SIZE, GFP_KERNEL);
+	if (ret)
+		goto free;
+	bbd->hub = h;
+	bbd->tty = (struct miscdevice) {
+		.minor = MISC_DYNAMIC_MINOR, .name = "ttyBCM", .parent = dev,
+		.fops = &shub_bbd_tty_fops, .mode = 0600,
+	};
+	bbd->patch = (struct miscdevice) {
+		.minor = MISC_DYNAMIC_MINOR, .name = "bbd_patch", .parent = dev,
+		.fops = &shub_bbd_patch_fops, .mode = 0400,
+	};
+	h->bbd = bbd;
+	ret = request_irq(h->irq, shub_bbd_irq, IRQF_TRIGGER_RISING, "ttyBCM", bbd);
+	if (ret)
+		goto free;
+	ret = misc_register(&bbd->patch);
+	if (ret)
+		goto irq;
+	ret = misc_register(&bbd->tty);
+	if (!ret)
+		return 0;
+	misc_deregister(&bbd->patch);
+irq:
+	free_irq(h->irq, bbd);
+	cancel_delayed_work_sync(&bbd->receive);
+free:
+	h->bbd = NULL;
+	kref_put(&bbd->ref, shub_bbd_free);
+	return ret;
+}
+
 /* ---------------------------------------------------------------- probe */
 
 static int shub_probe(struct spi_device *spi)
@@ -2246,6 +2576,13 @@ static int shub_probe(struct spi_device *spi)
 	ret = spi_setup(spi);
 	if (ret)
 		goto err_reg;
+
+	if (android_bbd && h->board == &shub_r8s) {
+		ret = shub_bbd_init(h);
+		if (ret)
+			goto err_reg;
+		return 0;
+	}
 
 	/* the sync frame stock sends, CRC b1 */
 	if (tl_crc((const u8 []){ 0x02, 0x80, 0x03, 0x00, 0x00, 0x00, 0x01 }, 7) != 0xb1)
@@ -2320,6 +2657,12 @@ static void shub_remove(struct spi_device *spi)
 {
 	struct shub *h = spi_get_drvdata(spi);
 
+	if (h->bbd) {
+		shub_bbd_exit(h);
+		regulator_disable(h->vdd);
+		return;
+	}
+
 	shub_gnss_exit(h);
 	spin_lock(&h->q_lock);
 	WRITE_ONCE(h->dying, true);
@@ -2344,6 +2687,11 @@ static int shub_suspend(struct device *dev)
 {
 	struct shub *h = dev_get_drvdata(dev);
 
+	if (h->bbd) {
+		mutex_lock(&h->bbd->lock);
+		WRITE_ONCE(h->bbd->suspended, true);
+		mutex_unlock(&h->bbd->lock);
+	}
 	h->ctl_rpm_suspend = h->spi->controller->dev.parent->power.runtime_status;
 	if (ap_sleep_signal) {
 		gpiod_set_value(h->ap_sleep, 0);
@@ -2361,6 +2709,14 @@ static int shub_resume(struct device *dev)
 	h->resumed_at = ktime_get();
 	h->resumes++;
 	gpiod_set_value(h->ap_sleep, 1);
+	if (h->bbd) {
+		mutex_lock(&h->bbd->lock);
+		WRITE_ONCE(h->bbd->suspended, false);
+		queue_delayed_work(system_freezable_wq, &h->bbd->receive, 0);
+		mutex_unlock(&h->bbd->lock);
+		wake_up_interruptible(&h->bbd->wait);
+		return 0;
+	}
 	WRITE_ONCE(h->resume_msg, true);
 	wake_up(&h->kick);
 	return 0;
