@@ -40,6 +40,10 @@ properties:
   pvdd-supply:
     description: PVDD power supply
 
+  samsung,userspace-nci:
+    type: boolean
+    description: Use the Samsung userspace HAL for NCI and firmware transactions.
+
   wake-gpios:
     maxItems: 1
     description:
@@ -91,6 +95,7 @@ allOf:
     then:
       properties:
         clk-req-gpios: false
+        samsung,userspace-nci: false
 
   # Deployed DTs for the older parts never described a supply, so PVDD is
   # only required for the new device.
