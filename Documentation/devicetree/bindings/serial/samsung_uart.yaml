@@ -93,6 +93,27 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     enum: [16, 64, 256]
 
+  samsung,bt-enable-gpios:
+    description: Power enable for the Bluetooth controller attached to the UART.
+    maxItems: 1
+
+  samsung,bt-wake-gpios:
+    description: Signal from the host to wake the Bluetooth controller before TX.
+    maxItems: 1
+
+  samsung,bt-host-wake-gpios:
+    description: Signal from the Bluetooth controller to wake the host before RX.
+    maxItems: 1
+
+  bt-vdd-supply:
+    description: Power supply of the Bluetooth controller.
+
+dependentRequired:
+  samsung,bt-enable-gpios:
+    - samsung,bt-wake-gpios
+    - samsung,bt-host-wake-gpios
+    - bt-vdd-supply
+
 required:
   - compatible
   - clocks
