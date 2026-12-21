@@ -25,6 +25,7 @@
 
 #define CLKS_NR_TOP (CLK_DOUT_CMU_CLK_CMUREF + 1)
 #define CLKS_NR_HSI0 (CLK_GOUT_HSI0_LHS_ACEL_D_HSI0_CLK + 1)
+#define CLKS_NR_HSI1 (CLK_GOUT_HSI1_MMC_CARD_SDCLKIN + 1)
 #define CLKS_NR_PERIC0 (CLK_GOUT_PERIC0_SYSREG_PCLK + 1)
 #define CLKS_NR_PERIC1 (CLK_GOUT_PERIC1_XIU_P_ACLK + 1)
 #define CLKS_NR_PERIS (CLK_GOUT_PERIS_OTP_CON_TOP_OSCCLK + 1)
@@ -1434,6 +1435,50 @@ static const struct samsung_cmu_info hsi0_cmu_info __initconst = {
 	.clk_regs = hsi0_clk_regs,
 	.nr_clk_regs = ARRAY_SIZE(hsi0_clk_regs),
 	.clk_name		= "bus",
+};
+
+/* ---- CMU_HSI1 (0x13000000) ----------------------------------------------- */
+
+#define HSI1_MUX_BUS_USER		0x0600
+#define HSI1_MUX_MMC_CARD_USER		0x0610
+#define HSI1_GATE_MMC_CARD_ACLK		0x201c
+#define HSI1_GATE_MMC_CARD_SDCLKIN	0x2020
+
+static const unsigned long hsi1_clk_regs[] __initconst = {
+	HSI1_MUX_BUS_USER,
+	HSI1_MUX_MMC_CARD_USER,
+	HSI1_GATE_MMC_CARD_ACLK,
+	HSI1_GATE_MMC_CARD_SDCLKIN,
+};
+
+PNAME(mout_hsi1_bus_user_p) = { "oscclk", "dout_cmu_hsi1_bus" };
+PNAME(mout_hsi1_mmc_card_user_p) = { "oscclk", "dout_cmu_hsi1_mmc_card" };
+
+static const struct samsung_mux_clock hsi1_mux_clks[] __initconst = {
+	MUX(CLK_MOUT_HSI1_BUS_USER, "mout_hsi1_bus_user", mout_hsi1_bus_user_p,
+	    HSI1_MUX_BUS_USER, 4, 1),
+	MUX_F(CLK_MOUT_HSI1_MMC_CARD_USER, "mout_hsi1_mmc_card_user",
+	      mout_hsi1_mmc_card_user_p, HSI1_MUX_MMC_CARD_USER, 4, 1,
+	      CLK_SET_RATE_PARENT, 0),
+};
+
+static const struct samsung_gate_clock hsi1_gate_clks[] __initconst = {
+	GATE(CLK_GOUT_HSI1_MMC_CARD_ACLK, "gout_hsi1_mmc_card_aclk",
+	     "mout_hsi1_bus_user", HSI1_GATE_MMC_CARD_ACLK, 21, 0, 0),
+	GATE(CLK_GOUT_HSI1_MMC_CARD_SDCLKIN, "gout_hsi1_mmc_card_sdclkin",
+	     "mout_hsi1_mmc_card_user", HSI1_GATE_MMC_CARD_SDCLKIN, 21,
+	     CLK_SET_RATE_PARENT, 0),
+};
+
+static const struct samsung_cmu_info hsi1_cmu_info __initconst = {
+	.mux_clks = hsi1_mux_clks,
+	.nr_mux_clks = ARRAY_SIZE(hsi1_mux_clks),
+	.gate_clks = hsi1_gate_clks,
+	.nr_gate_clks = ARRAY_SIZE(hsi1_gate_clks),
+	.nr_clk_ids = CLKS_NR_HSI1,
+	.clk_regs = hsi1_clk_regs,
+	.nr_clk_regs = ARRAY_SIZE(hsi1_clk_regs),
+	.clk_name = "bus",
 };
 
 /* ---- CMU_PERIC0 --------------------------------------------------------- */
@@ -3343,6 +3388,9 @@ static const struct of_device_id exynos990_cmu_of_match[] = {
 	{
 		.compatible = "samsung,exynos990-cmu-hsi0",
 		.data = &hsi0_cmu_info,
+	}, {
+		.compatible = "samsung,exynos990-cmu-hsi1",
+		.data = &hsi1_cmu_info,
 	}, {
 		.compatible = "samsung,exynos990-cmu-peric0",
 		.data = &peric0_cmu_info,

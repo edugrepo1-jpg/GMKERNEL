@@ -25,6 +25,7 @@
 
 	aliases {
 		spi1 = &spi_14;
+		mmc2 = &microsd;
 		/*
 		 * Fixed I2C bus numbers, as they came up in address order before
 		 * the NFC's bus: the charger stays on i2c-0 for userspace tools.
@@ -361,10 +362,22 @@
 				regulator-name = "vdd_wifi_0p95";
 			};
 
+			ldo2m: ldo2m {
+				regulator-name = "vqmmc";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <2950000>;
+			};
+
 			ldo8m: ldo8m {
 				regulator-name = "vddd-1p05-widesub";
 				regulator-min-microvolt = <1050000>;
 				regulator-max-microvolt = <1050000>;
+			};
+
+			ldo15m: ldo15m {
+				regulator-name = "vmmc";
+				regulator-min-microvolt = <2950000>;
+				regulator-max-microvolt = <2950000>;
 			};
 
 			ldo17m: ldo17m {
@@ -413,6 +426,12 @@
 };
 
 &pinctrl_alive {
+	sd2_cd: sd2-cd-pins {
+		samsung,pins = "gpa1-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
 	/* the sensor hub's HOST_REQ: it has data for the AP */
 	shub_host_req: shub-host-req-pins {
 		samsung,pins = "gpa1-7";
@@ -1052,6 +1071,56 @@
 
 &ufs_0_phy {
 	status = "okay";
+};
+
+&soc {
+	cmu_hsi1: clock-controller@13000000 {
+		compatible = "samsung,exynos990-cmu-hsi1";
+		reg = <0x13000000 0x8000>;
+		#clock-cells = <1>;
+		clocks = <&oscclk>, <&cmu_top CLK_DOUT_CMU_HSI1_BUS>,
+			 <&cmu_top CLK_DOUT_CMU_HSI1_MMC_CARD>;
+		clock-names = "oscclk", "bus", "mmc";
+	};
+};
+
+/ {
+	/* Keep the platform device name used by the ColorOS vold fstab. */
+	microsd: dwmmc2@132e0000 {
+		compatible = "samsung,exynos990-dw-mshc";
+		reg = <0x0 0x132e0000 0x0 0x2000>;
+		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_hsi1 CLK_GOUT_HSI1_MMC_CARD_ACLK>,
+			 <&cmu_hsi1 CLK_GOUT_HSI1_MMC_CARD_SDCLKIN>;
+		clock-names = "biu", "ciu";
+		assigned-clocks = <&cmu_top CLK_MOUT_CMU_HSI1_MMC_CARD>,
+				  <&cmu_hsi1 CLK_MOUT_HSI1_MMC_CARD_USER>;
+		assigned-clock-parents = <&cmu_top CLK_FOUT_MMC_PLL>,
+					 <&cmu_top CLK_DOUT_CMU_HSI1_MMC_CARD>;
+		clock-frequency = <800000000>;
+		fifo-depth = <64>;
+		samsung,sysreg = <&sysreg_hsi1>;
+		dma-coherent;
+		samsung,dw-mshc-ciu-div = <3>;
+		samsung,dw-mshc-sdr-timing = <0 2>;
+		samsung,dw-mshc-ddr-timing = <1 2>;
+		samsung,dw-mshc-sdr50-timing = <2 4>;
+		samsung,dw-mshc-sdr104-timing = <0 3>;
+		bus-width = <4>;
+		no-mmc;
+		no-sdio;
+		disable-wp;
+		cap-sd-highspeed;
+		sd-uhs-sdr50;
+		sd-uhs-sdr104;
+		max-frequency = <200000000>;
+		cd-gpios = <&gpa1 5 GPIO_ACTIVE_HIGH>;
+		cd-debounce-delay-ms = <200>;
+		vmmc-supply = <&ldo15m>;
+		vqmmc-supply = <&ldo2m>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sd2_clk &sd2_cmd &sd2_bus1 &sd2_bus4 &sd2_cd>;
+	};
 };
 
 /* Match the 10e00000.dwc3 UDC name used by Samsung Android. */

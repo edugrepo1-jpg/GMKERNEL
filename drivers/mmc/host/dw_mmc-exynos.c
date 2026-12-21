@@ -8,15 +8,21 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/clk.h>
+#include <linux/mfd/syscon.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <linux/slab.h>
 
 #include "dw_mmc.h"
 #include "dw_mmc-pltfm.h"
 #include "dw_mmc-exynos.h"
+
+#define EXYNOS990_HSI1_IOCC	0x700
+#define EXYNOS990_SD_SHAREABLE	GENMASK(17, 16)
 
 /* Variations in Exynos specific dw-mshc controller */
 enum dw_mci_exynos_type {
@@ -38,12 +44,15 @@ struct dw_mci_exynos_priv_data {
 	u8				ciu_div;
 	u32				sdr_timing;
 	u32				ddr_timing;
+	u32				sdr50_timing;
+	u32				sdr104_timing;
 	u32				hs400_timing;
 	u32				tuned_sample;
 	u32				cur_speed;
 	u32				dqs_delay;
 	u32				saved_dqs_en;
 	u32				saved_strobe_ctrl;
+	struct regmap			*hsi1_sysreg;
 };
 
 static struct dw_mci_exynos_compatible {
@@ -121,6 +130,19 @@ static void dw_mci_exynos_config_smu(struct dw_mci *host)
 	}
 }
 
+static int dw_mci_exynos990_set_iocc(struct dw_mci *host)
+{
+	struct dw_mci_exynos_priv_data *priv = host->priv;
+	u32 value;
+
+	if (!priv->hsi1_sysreg)
+		return 0;
+
+	value = of_dma_is_coherent(host->dev->of_node) ? EXYNOS990_SD_SHAREABLE : 0;
+	return regmap_update_bits(priv->hsi1_sysreg, EXYNOS990_HSI1_IOCC,
+				  EXYNOS990_SD_SHAREABLE, value);
+}
+
 static int dw_mci_exynos_priv_init(struct dw_mci *host)
 {
 	struct dw_mci_exynos_priv_data *priv = host->priv;
@@ -194,6 +216,10 @@ static int dw_mci_exynos_runtime_resume(struct device *dev)
 {
 	struct dw_mci *host = dev_get_drvdata(dev);
 	int ret;
+
+	ret = dw_mci_exynos990_set_iocc(host);
+	if (ret)
+		return ret;
 
 	ret = dw_mci_runtime_resume(dev);
 	if (ret)
@@ -349,7 +375,16 @@ static void dw_mci_exynos_set_ios(struct dw_mci *host, struct mmc_ios *ios)
 			wanted <<= 1;
 		break;
 	case MMC_TIMING_UHS_SDR104:
+		if (priv->hsi1_sysreg) {
+			clksel = priv->sdr104_timing;
+			break;
+		}
+		fallthrough;
 	case MMC_TIMING_UHS_SDR50:
+		if (priv->hsi1_sysreg) {
+			clksel = priv->sdr50_timing;
+			break;
+		}
 		clksel = (priv->sdr_timing & 0xfff8ffff) |
 			(priv->ciu_div << 16);
 		break;
@@ -423,6 +458,50 @@ static int dw_mci_exynos_parse_dt(struct dw_mci *host)
 						HS400_FIXED_CIU_CLK_DIV);
 	host->priv = priv;
 	return 0;
+}
+
+static int dw_mci_exynos990_parse_dt(struct dw_mci *host)
+{
+	struct device_node *np = host->dev->of_node;
+	struct dw_mci_exynos_priv_data *priv;
+	u32 timing[2];
+	int ret;
+
+	ret = dw_mci_exynos_parse_dt(host);
+	if (ret)
+		return ret;
+
+	priv = host->priv;
+	priv->ctrl_type = DW_MCI_TYPE_EXYNOS7;
+	priv->hsi1_sysreg = syscon_regmap_lookup_by_phandle(np, "samsung,sysreg");
+	if (IS_ERR(priv->hsi1_sysreg))
+		return dev_err_probe(host->dev, PTR_ERR(priv->hsi1_sysreg),
+				     "could not get HSI1 sysreg\n");
+
+	ret = of_property_read_u32_array(np, "samsung,dw-mshc-sdr50-timing", timing, 2);
+	if (ret)
+		return ret;
+	priv->sdr50_timing = SDMMC_CLKSEL_TIMING(timing[0], timing[1], priv->ciu_div);
+
+	ret = of_property_read_u32_array(np, "samsung,dw-mshc-sdr104-timing", timing, 2);
+	if (ret)
+		return ret;
+	priv->sdr104_timing = SDMMC_CLKSEL_TIMING(timing[0], timing[1], priv->ciu_div);
+
+	return 0;
+}
+
+static int dw_mci_exynos990_init(struct dw_mci *host)
+{
+	int ret;
+
+	ret = dw_mci_exynos990_set_iocc(host);
+	if (ret)
+		return ret;
+
+	/* The Samsung 4.19 configuration uses 32-bit FIFO accesses. */
+	host->quirks |= DW_MMC_QUIRK_FIFO64_32;
+	return dw_mci_exynos_priv_init(host);
 }
 
 static inline u8 dw_mci_exynos_get_clksmpl(struct dw_mci *host)
@@ -554,6 +633,10 @@ static int dw_mci_exynos_execute_tuning(struct dw_mci *host, u32 opcode)
 	if (found >= 0) {
 		dw_mci_exynos_set_clksmpl(host, found);
 		priv->tuned_sample = found;
+		if (priv->hsi1_sysreg && mmc->ios.timing == MMC_TIMING_UHS_SDR50)
+			priv->sdr50_timing = SDMMC_CLKSEL_UP_SAMPLE(priv->sdr50_timing, found);
+		if (priv->hsi1_sysreg && mmc->ios.timing == MMC_TIMING_UHS_SDR104)
+			priv->sdr104_timing = SDMMC_CLKSEL_UP_SAMPLE(priv->sdr104_timing, found);
 	} else {
 		ret = -EIO;
 		dev_warn(&mmc->class_dev,
@@ -650,6 +733,14 @@ static const struct dw_mci_drv_data artpec_drv_data = {
 	.get_drto_clks		= dw_mci_exynos_get_drto_clks,
 };
 
+static const struct dw_mci_drv_data exynos990_sd_drv_data = {
+	.common_caps		= MMC_CAP_CMD23,
+	.init			= dw_mci_exynos990_init,
+	.set_ios		= dw_mci_exynos_set_ios,
+	.parse_dt		= dw_mci_exynos990_parse_dt,
+	.execute_tuning		= dw_mci_exynos_execute_tuning,
+};
+
 static const struct of_device_id dw_mci_exynos_match[] = {
 	{ .compatible = "samsung,exynos4412-dw-mshc",
 			.data = &exynos_drv_data, },
@@ -667,6 +758,8 @@ static const struct of_device_id dw_mci_exynos_match[] = {
 			.data = &exynos_drv_data, },
 	{ .compatible = "samsung,exynos7870-dw-mshc-smu",
 			.data = &exynos_drv_data, },
+	{ .compatible = "samsung,exynos990-dw-mshc",
+			.data = &exynos990_sd_drv_data, },
 	{ .compatible = "axis,artpec8-dw-mshc",
 			.data = &artpec_drv_data, },
 	{},
