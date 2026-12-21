@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Android Picasso/Prince audio for the SM-G780F. */
+#include "exynos990-hubble-sound.dtsi"
+
+/delete-node/ &micbias2;
+/delete-node/ &micbias3;
+
+&main_micbias {
+	regulator-name = "main-micbias";
+	startup-delay-us = <5000>;
+};
+
+&picasso_sound {
+	MICBIAS1-supply = <&main_micbias>;
+	MICBIAS2-supply = <&ldo13m>;
+	/delete-property/ MICBIAS3-supply;
+
+	samsung,routing = "DMIC1", "MICBIAS1",
+		"DMIC2", "MICBIAS2",
+		"RECEIVER", "Left AMP SPK",
+		"SPEAKER", "Right AMP SPK",
+		"BLUETOOTH SPK", "ABOX UAIF3 Playback",
+		"ABOX UAIF3 Capture", "BLUETOOTH MIC",
+		"USB SPK", "ABOX USB Playback",
+		"ABOX USB Capture", "USB MIC",
+		"FWD SPK", "ABOX FWD Playback",
+		"ABOX FWD Capture", "FWD MIC",
+		"VTS Virtual Output", "VTS Virtual Output Mux",
+		"PAD DPDM", "DMIC1",
+		"PAD DPDM", "DMIC2";
+};
+
+&abox {
+	status = "disabled";
+};
+
+&vts_slif {
+	status = "disabled";
+};
+
+&abox_pci_rmem {
+	compatible = "exynos,abox_pci_rmem";
+};
+
+&vabox {
+	abox-pci@0 {
+		compatible = "samsung,abox-pci";
+		reg = <0x0 0x0 0x0>;
+		memory-region = <&abox_pci_rmem>;
+		pinctrl-names = "pci_on", "sleep";
+		pinctrl-0 = <&aud_i2s4_pci>;
+		pinctrl-1 = <&aud_i2s2_idle>;
+		s2mpu_mailbox = <0x155a0000>;
+	};
+};

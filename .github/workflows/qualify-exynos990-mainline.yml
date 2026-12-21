@@ -171,6 +171,13 @@ jobs:
             test "$(fdtget -t u "$board" /cpif pktproc_use_hw_iocc)" = 0
             test "$(fdtget -t u "$board" /cpif pktproc_desc_num_ratio_percent)" = 50
             test "$(fdtget -t x "$board" /cp_shmem/regions/pktproc region,size)" = 2000000
+            test "$(fdtget -t s "$board" /sound compatible)" = samsung,picasso-prince
+            fdtget -t x "$board" /sound MICBIAS1-supply
+            fdtget -t x "$board" /sound MICBIAS2-supply
+            if fdtget "$board" /sound MICBIAS3-supply >/dev/null 2>&1; then
+              echo '::error::The SM-G780F has two microphones'
+              exit 1
+            fi
             fdtget -t x "$board" /ea8079_ddi dynamic_freq
           fi
           install -m 644 "$manifest" "$artifact/devices.json"

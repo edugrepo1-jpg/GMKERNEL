@@ -51,7 +51,7 @@
 		cirrus,amps = <&cs35l41_r &cs35l41_l>;
 	};
 
-	sound {
+	picasso_sound: sound {
 		compatible = "samsung,picasso-prince";
 
 		pinctrl-names = "default";

@@ -1,6 +1,4 @@
 # Exynos 990 r8s modules qualified for staging. Keep this list out of
 # first-stage init until Android has mounted the vendor firmware.
 bcm4775-shub
-snd-soc-exynos990-abox
-snd-soc-exynos990-vts-slif
 ntsync

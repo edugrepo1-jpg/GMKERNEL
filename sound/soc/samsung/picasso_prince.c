@@ -114,7 +114,6 @@ struct picasso_drvdata {
 	int cpd_disable_state;
 };
 
-static struct picasso_drvdata picasso_prince_drvdata;
 
 static int map_fllid_with_name(const char *name)
 {
@@ -751,7 +750,7 @@ static struct snd_soc_pcm_stream prince_amp_params[] = {
 	},
 };
 
-static struct snd_soc_dai_link picasso_dai[100] = {
+static const struct snd_soc_dai_link picasso_dai[100] = {
 	{
 		.name = "RDMA0",
 		.stream_name = "RDMA0",
@@ -1518,7 +1517,8 @@ static int picasso_usb_out(struct snd_soc_dapm_widget *w,
 static int get_sound_wakelock(struct snd_kcontrol *kcontrol,
 			struct snd_ctl_elem_value *ucontrol)
 {
-	struct picasso_drvdata *drvdata = &picasso_prince_drvdata;
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct picasso_drvdata *drvdata = snd_soc_card_get_drvdata(card);
 
 	ucontrol->value.integer.value[0] = drvdata->wake_lock_switch;
 
@@ -1528,7 +1528,8 @@ static int get_sound_wakelock(struct snd_kcontrol *kcontrol,
 static int set_sound_wakelock(struct snd_kcontrol *kcontrol,
 			struct snd_ctl_elem_value *ucontrol)
 {
-	struct picasso_drvdata *drvdata = &picasso_prince_drvdata;
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct picasso_drvdata *drvdata = snd_soc_card_get_drvdata(card);
 
 	drvdata->wake_lock_switch = ucontrol->value.integer.value[0];
 
@@ -1546,7 +1547,8 @@ static int set_sound_wakelock(struct snd_kcontrol *kcontrol,
 static int cpd_disable_get(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_value *ucontrol)
 {
-	struct picasso_drvdata *drvdata = &picasso_prince_drvdata;
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct picasso_drvdata *drvdata = snd_soc_card_get_drvdata(card);
 
 	ucontrol->value.integer.value[0] = drvdata->cpd_disable_state;
 
@@ -1556,7 +1558,8 @@ static int cpd_disable_get(struct snd_kcontrol *kcontrol,
 static int cpd_disable_put(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_value *ucontrol)
 {
-	struct picasso_drvdata *drvdata = &picasso_prince_drvdata;
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct picasso_drvdata *drvdata = snd_soc_card_get_drvdata(card);
 
 	drvdata->cpd_disable_state = ucontrol->value.integer.value[0];
 
@@ -1628,17 +1631,33 @@ static const struct snd_soc_dapm_route picasso_routes[] = {
 	{"VTS Virtual Output Mux", "DMIC1", "DMIC1"},
 };
 
-static struct snd_soc_codec_conf codec_conf[ABOX_CODEC_MAX];
+static int picasso_add_dai_link(struct snd_soc_card *card,
+			       struct snd_soc_dai_link *link)
+{
+	struct snd_soc_dai_link_component *component;
+	int i;
 
-static struct snd_soc_aux_dev aux_dev[ABOX_AUX_MAX];
+	/* Preserve DT selection when a topology assigns a component name. */
+	for_each_link_cpus(link, i, component)
+		if (component->of_node)
+			component->name = NULL;
+	for_each_link_platforms(link, i, component)
+		if (component->of_node)
+			component->name = NULL;
+	for_each_link_codecs(link, i, component)
+		if (component->of_node)
+			component->name = NULL;
 
-static struct snd_soc_card picasso_prince = {
+	return 0;
+}
+
+static const struct snd_soc_card picasso_prince = {
 	.name = "Picasso-Prince",
 	.owner = THIS_MODULE,
-	.dai_link = picasso_dai,
 	.num_links = ARRAY_SIZE(picasso_dai),
 
 	.probe = picasso_probe,
+	.add_dai_link = picasso_add_dai_link,
 	.late_probe = picasso_late_probe,
 	.remove = picasso_remove,
 
@@ -1652,13 +1671,6 @@ static struct snd_soc_card picasso_prince = {
 	.set_bias_level = picasso_set_bias_level,
 	.set_bias_level_post = picasso_set_bias_level_post,
 
-	.drvdata = (void *)&picasso_prince_drvdata,
-
-	.codec_conf = codec_conf,
-	.num_configs = ARRAY_SIZE(codec_conf),
-
-	.aux_dev = aux_dev,
-	.num_aux_devs = ARRAY_SIZE(aux_dev),
 };
 
 static int read_clk_conf(struct device_node *np,
@@ -1776,21 +1788,12 @@ static int read_codec(struct device_node *np, struct device *dev,
 	return ret;
 }
 
-static void picasso_register_card_work_func(struct work_struct *work)
-{
-	struct snd_soc_card *card = &picasso_prince;
-	int ret;
-
-	ret = devm_snd_soc_register_card(card->dev, card);
-	if (ret)
-		dev_err(card->dev, "sound card register failed: %d\n", ret);
-}
-DECLARE_WORK(picasso_register_card_work, picasso_register_card_work_func);
-
 static int picasso_audio_probe(struct platform_device *pdev)
 {
-	struct snd_soc_card *card = &picasso_prince;
-	struct picasso_drvdata *drvdata = card->drvdata;
+	struct snd_soc_card *card;
+	struct picasso_drvdata *drvdata;
+	struct snd_soc_codec_conf *codec_conf;
+	struct snd_soc_aux_dev *aux_dev;
 	struct device_node *np = pdev->dev.of_node;
 	struct device_node *dai;
 	struct snd_soc_dai_link *link;
@@ -1799,6 +1802,22 @@ static int picasso_audio_probe(struct platform_device *pdev)
 	const char *cur = NULL;
 	struct property *p;
 
+	/*
+	 * A DT DAI can defer probe. Start from fresh templates, since the
+	 * prior attempt's devres allocations are already gone.
+	 */
+	card = devm_kmemdup(&pdev->dev, &picasso_prince, sizeof(*card), GFP_KERNEL);
+	drvdata = devm_kzalloc(&pdev->dev, sizeof(*drvdata), GFP_KERNEL);
+	codec_conf = devm_kcalloc(&pdev->dev, ABOX_CODEC_MAX, sizeof(*codec_conf), GFP_KERNEL);
+	aux_dev = devm_kcalloc(&pdev->dev, ABOX_AUX_MAX, sizeof(*aux_dev), GFP_KERNEL);
+	if (!card || !drvdata || !codec_conf || !aux_dev)
+		return -ENOMEM;
+
+	card->dai_link = devm_kmemdup(&pdev->dev, picasso_dai, sizeof(picasso_dai), GFP_KERNEL);
+	if (!card->dai_link)
+		return -ENOMEM;
+	card->codec_conf = codec_conf;
+	card->aux_dev = aux_dev;
 	card->dev = &pdev->dev;
 	drvdata->dev = card->dev;
 
@@ -1808,15 +1827,13 @@ static int picasso_audio_probe(struct platform_device *pdev)
 	p = of_find_property(np, "clock-names", NULL);
 	if (p) {
 		while ((cur = of_prop_next_string(p, cur)) != NULL) {
-			drvdata->clk[i] = devm_clk_get(drvdata->dev, cur);
+			drvdata->clk[i] = devm_clk_get_enabled(drvdata->dev, cur);
 			if (IS_ERR(drvdata->clk[i])) {
 				dev_info(drvdata->dev, "Failed to get %s: %ld\n",
 					 cur, PTR_ERR(drvdata->clk[i]));
 				drvdata->clk[i] = NULL;
 				break;
 			}
-
-			clk_prepare_enable(drvdata->clk[i]);
 
 			if (++i == MADERA_MAX_CLOCKS)
 				break;
@@ -1863,7 +1880,7 @@ static int picasso_audio_probe(struct platform_device *pdev)
 		dev_dbg(card->dev, "Failed to parse outclk: %d\n", ret);
 
 	for_each_child_of_node(np, dai) {
-		link = &picasso_dai[nlink];
+		link = &card->dai_link[nlink];
 
 		if (!link->name)
 			link->name = dai->name;
@@ -1932,7 +1949,7 @@ static int picasso_audio_probe(struct platform_device *pdev)
 
 	/* Dummy pcm to adjust ID of PCM added by topology */
 	for (; nlink < card->num_links; nlink++) {
-		link = &picasso_dai[nlink];
+		link = &card->dai_link[nlink];
 
 		if (!link->name)
 			link->name = devm_kasprintf(card->dev, GFP_KERNEL,
@@ -1957,7 +1974,7 @@ static int picasso_audio_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(codec_conf); i++) {
+	for (i = 0; i < ABOX_CODEC_MAX; i++) {
 		codec_conf[i].dlc.of_node = of_parse_phandle(np,
 				"samsung,codec", i);
 		if (!codec_conf[i].dlc.of_node)
@@ -1969,7 +1986,7 @@ static int picasso_audio_probe(struct platform_device *pdev)
 	}
 	card->num_configs = i;
 
-	for (i = 0; i < ARRAY_SIZE(aux_dev); i++) {
+	for (i = 0; i < ABOX_AUX_MAX; i++) {
 		aux_dev[i].dlc.of_node = of_parse_phandle(np,
 				"samsung,aux", i);
 		if (!aux_dev[i].dlc.of_node)
@@ -1977,27 +1994,7 @@ static int picasso_audio_probe(struct platform_device *pdev)
 	}
 	card->num_aux_devs = i;
 
-	schedule_work(&picasso_register_card_work);
-
-	return ret;
-}
-
-static int picasso_audio_remove(struct platform_device *pdev)
-{
-	struct snd_soc_card *card;
-	struct picasso_drvdata *drvdata;
-	int i;
-
-	card = platform_get_drvdata(pdev);
-	if (!card)
-		return 0;
-
-	drvdata = snd_soc_card_get_drvdata(card);
-
-	for (i = 0; i < MADERA_MAX_CLOCKS; ++i)
-		clk_disable_unprepare(drvdata->clk[i]);
-
-	return 0;
+	return devm_snd_soc_register_card(card->dev, card);
 }
 
 #if IS_ENABLED(CONFIG_OF)
@@ -2008,11 +2005,6 @@ static const struct of_device_id picasso_audio_of_match[] = {
 MODULE_DEVICE_TABLE(of, picasso_audio_of_match);
 #endif /* CONFIG_OF */
 
-static void picasso_audio_remove_void(struct platform_device *dev)
-{
-	picasso_audio_remove(dev);
-}
-
 static struct platform_driver picasso_audio_driver = {
 	.driver		= {
 		.name	= "picasso-audio",
@@ -2022,7 +2014,6 @@ static struct platform_driver picasso_audio_driver = {
 	},
 
 	.probe		= picasso_audio_probe,
-	.remove = picasso_audio_remove_void,
 };
 
 module_platform_driver(picasso_audio_driver);
