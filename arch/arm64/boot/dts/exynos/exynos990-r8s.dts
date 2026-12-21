@@ -1185,3 +1185,14 @@
 		power-domains = <&pd_ssp>;
 	};
 };
+
+/ {
+	/delete-node/ sound;
+};
+
+&hsi2c_31 {
+	/delete-node/ amplifier@40;
+	/delete-node/ amplifier@41;
+};
+
+#include "exynos990-r8s-audio.dtsi"
