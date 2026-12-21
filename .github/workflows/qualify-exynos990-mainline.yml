@@ -212,6 +212,18 @@ jobs:
             test "$(fdtget -t u "$board" "$mscl" interrupts)" = '0 289 4'
             test "$(fdtget -t x "$board" /soc@0/iommu@18b90000 reg)" = '18b90000 9000'
             fdtget -t x "$board" "$mscl" iommus "$mscl" power-domains >/dev/null
+            hub_bus=/soc@0/usi@106500c0/spi@10650000
+            hub="$hub_bus/sensorhub@0"
+            test "$(fdtget -t s "$board" /aliases spi14)" = "$hub_bus"
+            test "$(fdtget -t s "$board" "$hub" compatible)" = 'samsung,r8s-sensorhub brcm,bcm4775-shub'
+            test "$(fdtget -t u "$board" "$hub" spi-max-frequency)" = 25000000
+            for gpio in pwr-en:3 mcu-req:5 mcu-resp:0 host-req:7 ap-sleep:5; do
+              read -r controller pin polarity <<< "$(fdtget -t u "$board" "$hub" "${gpio%:*}-gpios")"
+              test "$controller" -gt 0
+              test "$pin" = "${gpio#*:}"
+              test "$polarity" = 0
+            done
+            fdtget -t x "$board" "$hub" vdd-supply >/dev/null
             test "$(fdtget -t s "$board" /soc@0/isp@17330000 status)" = disabled
             for node in /soc@0/csis@17070000 /soc@0/video-codec@186d0000 /i2c-cam-uw/camera@2d; do
               test "$(fdtget -t s -d okay "$board" "$node" status)" = okay

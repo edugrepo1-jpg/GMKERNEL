@@ -118,11 +118,10 @@
 #define HUB_TS_OFFSET		0xa8
 
 #define SENSOR_ACCEL		0
-#define SENSOR_GYRO		1
 #define SENSOR_MAG		4
 #define SENSOR_PROX		7
 #define SENSOR_LIGHT		9
-#define SENSOR_TYPES		51
+#define SENSOR_TYPES		52
 
 #define SSP_META_STREAM		SENSOR_TYPES
 
@@ -268,7 +267,7 @@ struct shub_sensor {
 	wait_queue_head_t wait;
 };
 
-enum { SHUB_ACC, SHUB_LIGHT, SHUB_PROX, SHUB_MAG, SHUB_GYRO, SHUB_NSENS };
+enum { SHUB_ACC, SHUB_LIGHT, SHUB_PROX, SHUB_MAG, SHUB_NSENS };
 
 struct shub_bbd;
 
@@ -1086,14 +1085,14 @@ static void ssp_frame(struct shub *h, const u8 *f, unsigned int len)
 			if (i >= len)
 				return;
 			t = f[i++];
-			if (t >= SENSOR_TYPES || !shub_data_len[t]) {
+			if (t >= SENSOR_TYPES) {
 				dev_dbg(&h->spi->dev, "data for sensor %u\n", t);
 				return;
 			}
 			n = shub_data_len[t];
 			if (bbd && shub_android_layouts[t].wire_bytes)
 				n = shub_android_layouts[t].wire_bytes;
-			if (i + n + 8 > len)
+			if (!n || i + n + 8 > len)
 				return;
 			if (bbd) {
 				u64 timestamp = get_unaligned_le64(f + i + n);
@@ -1157,8 +1156,8 @@ static void ssp_feed(struct shub *h, const u8 *p, unsigned int n)
 				h->ssp_need = m->len;
 			} else if ((opts & 3) == AP2HUB_WRITE) {
 				list_del_init(&m->list);
-				ssp_record(h, m->wbuf, m->len);
-				if (opts & AP2HUB_RETURN && m->rbuf) {
+				m->error = ssp_record(h, m->wbuf, m->len);
+				if (!m->error && (opts & AP2HUB_RETURN) && m->rbuf) {
 					m->opts = AP2HUB_READ | AP2HUB_RETURN;
 					m->len = 1;
 					list_add_tail(&m->list, &h->pending);
@@ -1893,21 +1892,6 @@ static const struct iio_chan_spec shub_accel_channels[] = {
 	SHUB_ACCEL_CHAN(Z, 2),
 };
 
-#define SHUB_GYRO_CHAN(axis, idx) { \
-	.type = IIO_ANGL_VEL, \
-	.modified = 1, \
-	.channel2 = IIO_MOD_##axis, \
-	.address = idx, \
-	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW), \
-	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
-}
-
-static const struct iio_chan_spec shub_gyro_channels[] = {
-	SHUB_GYRO_CHAN(X, 0),
-	SHUB_GYRO_CHAN(Y, 1),
-	SHUB_GYRO_CHAN(Z, 2),
-};
-
 #define SHUB_INTENSITY_CHAN(mod, off) {					\
 	.type = IIO_INTENSITY,						\
 	.modified = 1,							\
@@ -1994,9 +1978,6 @@ static int shub_read_raw(struct iio_dev *indio, struct iio_chan_spec const *chan
 	switch (chan->type) {
 	case IIO_ACCEL:
 		*val = (s16)get_unaligned_le16(d + 2 * chan->address);
-		return IIO_VAL_INT;
-	case IIO_ANGL_VEL:
-		*val = (s32)get_unaligned_le32(d + 4 * chan->address);
 		return IIO_VAL_INT;
 	case IIO_LIGHT:
 		*val = get_unaligned_le32(d);
@@ -2190,9 +2171,6 @@ static int shub_register_iio(struct shub *h)
 	if (!ret)
 		ret = shub_add_sensor(h, SHUB_PROX, "bcm4775-prox", SENSOR_PROX, 200,
 				      shub_prox_channels, ARRAY_SIZE(shub_prox_channels));
-	if (!ret && android_bbd && h->board == &shub_r8s)
-		ret = shub_add_sensor(h, SHUB_GYRO, "bcm4775-gyro", SENSOR_GYRO, 100,
-				      shub_gyro_channels, ARRAY_SIZE(shub_gyro_channels));
 	return ret;
 }
 
@@ -3263,15 +3241,18 @@ static ssize_t sensor_state_show(struct device *dev, struct device_attribute *at
 {
 	struct shub_bbd *bbd = dev_get_drvdata(dev);
 	struct shub *h = READ_ONCE(bbd->hub);
-	u64 mask = 0;
-	unsigned int id;
+	u64 mask;
+	int id, pos = 0;
 
 	if (!h)
 		return -ENODEV;
-	for (id = 0; id < SENSOR_TYPES; id++)
-		if (bbd->streams[id])
-			mask |= BIT_ULL(id);
-	return sysfs_emit(buf, "%llu\n", READ_ONCE(h->present) & mask);
+	mask = READ_ONCE(h->present);
+	for (id = SENSOR_TYPES - 1; id >= 0; id--) {
+		buf[pos++] = (mask & BIT_ULL(id)) && bbd->streams[id] ? '1' : '0';
+		if (id && id % 10 == 0)
+			buf[pos++] = ' ';
+	}
+	return pos;
 }
 
 static ssize_t ssp_flush_store(struct device *dev, struct device_attribute *attr,
@@ -3500,13 +3481,13 @@ static int shub_bbd_init(struct shub *h)
 	ret = misc_register(&bbd->sensor);
 	if (ret)
 		goto control;
-	bbd->sensorhub_dev = device_create_with_groups(bbd->sec_class, dev, 0, bbd,
+	bbd->sensorhub_dev = device_create_with_groups(bbd->sec_class, NULL, 0, bbd,
 						       shub_bbd_sensorhub_groups, "sensorhub");
 	if (IS_ERR(bbd->sensorhub_dev)) {
 		ret = PTR_ERR(bbd->sensorhub_dev);
 		goto sensor;
 	}
-	bbd->gps_dev = device_create_with_groups(bbd->sec_class, dev, 0, bbd,
+	bbd->gps_dev = device_create_with_groups(bbd->sec_class, NULL, 0, bbd,
 						 shub_bbd_gps_groups, "gps");
 	if (IS_ERR(bbd->gps_dev)) {
 		ret = PTR_ERR(bbd->gps_dev);
@@ -3517,7 +3498,7 @@ static int shub_bbd_init(struct shub *h)
 		ret = PTR_ERR(bbd->sensors_class);
 		goto gps;
 	}
-	bbd->sensors_dev = device_create_with_groups(bbd->sensors_class, dev, 0, bbd,
+	bbd->sensors_dev = device_create_with_groups(bbd->sensors_class, NULL, 0, bbd,
 						     shub_android_sensors_groups, "ssp_sensor");
 	if (IS_ERR(bbd->sensors_dev)) {
 		ret = PTR_ERR(bbd->sensors_dev);

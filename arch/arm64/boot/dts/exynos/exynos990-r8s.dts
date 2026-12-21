@@ -24,7 +24,8 @@
 	#size-cells = <2>;
 
 	aliases {
-		spi1 = &spi_14;
+		/* ColorOS configures the Android sensor buffers under spi14.0. */
+		spi14 = &spi_14;
 		mmc2 = &microsd;
 		serial1 = &serial_1;
 		scaler0 = &mscl;
