@@ -89,7 +89,7 @@ jobs:
               CONFIG_INITRAMFS_SOURCE=*|CONFIG_INITRAMFS_ROOT_UID=*|CONFIG_INITRAMFS_ROOT_GID=*|CONFIG_EXTRA_FIRMWARE=*)
                 continue
                 ;;
-              CONFIG_LOCALVERSION=*|'# CONFIG_FRAMEBUFFER_CONSOLE is not set')
+              CONFIG_LOCALVERSION=*)
                 if [[ "$R8S_BOOT_TEST" == "true" ]]; then
                   continue
                 fi
@@ -101,9 +101,10 @@ jobs:
             esac
           done < "$model_profile"
           if [[ "$R8S_BOOT_TEST" == "true" ]]; then
-            grep -Fx CONFIG_FRAMEBUFFER_CONSOLE=y "$build_dir/.config"
             grep -Fx CONFIG_EXYNOS990_BOOT_TRACE_INIT=y "$build_dir/.config"
             grep -Fx CONFIG_USB_DWC3_CONNECTED_WAKELOCK=y "$build_dir/.config"
+            grep -Fx CONFIG_USB_DWC3_DUAL_ROLE=y "$build_dir/.config"
+            grep -Fx CONFIG_USB_CONFIGFS_F_FS=y "$build_dir/.config"
             grep -Fx CONFIG_DYNAMIC_FREQ=y "$build_dir/.config"
             grep -Fx '# CONFIG_PANEL_BACKLIGHT_PAC_3_0 is not set' "$build_dir/.config"
           fi
