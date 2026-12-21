@@ -2,9 +2,13 @@
 /* Android Picasso/Prince audio for the SM-G780F. */
 #include "exynos990-hubble-sound.dtsi"
 
-/delete-node/ &micbias1;
 /delete-node/ &micbias2;
 /delete-node/ &micbias3;
+
+&main_micbias {
+	regulator-name = "main-micbias";
+	startup-delay-us = <5000>;
+};
 
 &picasso_sound {
 	MICBIAS1-supply = <&main_micbias>;
