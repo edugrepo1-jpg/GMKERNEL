@@ -21,13 +21,16 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/compat.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/freezer.h>
 #include <linux/gpio/consumer.h>
 #include <linux/hex.h>
 #include <linux/iio/buffer.h>
+#include <linux/iio/buffer_impl.h>
 #include <linux/iio/iio.h>
+#include <linux/iio/kfifo_buf.h>
 #include <linux/iio/trigger.h>
 #include <linux/iio/trigger_consumer.h>
 #include <linux/iio/triggered_buffer.h>
@@ -98,12 +101,15 @@
 #define SSP_DEVICE_ID		0x55
 #define SSP_SENSOR_ADD		0xa1
 #define SSP_SENSOR_REMOVE	0xa2
+#define SSP_SENSOR_DELAY	0xa4
+#define SSP_BATCH_FLUSH		0xdd
 #define SSP_TIMESTAMP		0xa7
 #define SSP_SCANNING		0xf4
 #define SSP_FW_REV		0xf0
 #define SSP_AP_STATUS_RESUME	0xd3	/* MSG2SSP_AP_STATUS_RESUME */
 
 #define HUB_DEBUG		0x03
+#define HUB_META		0x05
 #define HUB_INIT_DONE		0x0a
 #define HUB_BIGDATA		0x0b
 #define HUB_TIME_SYNC		0x06
@@ -117,6 +123,8 @@
 #define SENSOR_PROX		7
 #define SENSOR_LIGHT		9
 #define SENSOR_TYPES		51
+
+#define SSP_META_STREAM		SENSOR_TYPES
 
 #define SHUB_IDLE_OFF_MS	5000
 #define SHUB_FIRST_SAMPLE_MS	500
@@ -264,6 +272,15 @@ enum { SHUB_ACC, SHUB_LIGHT, SHUB_PROX, SHUB_MAG, SHUB_GYRO, SHUB_NSENS };
 
 struct shub_bbd;
 
+struct shub_android_sensor {
+	struct shub *hub;
+	struct iio_chan_spec channel;
+	u64 delay_ns;
+	u32 latency_ms;
+	u8 flags;
+	u8 id;
+};
+
 struct shub {
 	struct spi_device *spi;
 	struct gpio_desc *pwr_en, *mcu_req, *mcu_resp, *ap_sleep, *host_req;
@@ -362,8 +379,15 @@ struct shub_bbd {
 	struct miscdevice patch;
 	struct miscdevice control;
 	struct miscdevice sensor;
+	struct miscdevice batch;
 	struct class *sec_class;
+	struct class *sensors_class;
 	struct device *sensorhub_dev, *gps_dev;
+	struct device *sensors_dev;
+	struct iio_dev *streams[SENSOR_TYPES + 1];
+	struct rw_semaphore ops;
+	atomic64_t stream_mask;
+	u64 step_count;
 	struct mutex lock;
 	struct mutex sensor_tx_lock;
 	struct mutex ssp_transfer_lock;
@@ -936,7 +960,7 @@ static void shub_sample(struct shub *h, u8 type, const u8 *d, unsigned int n)
 	for (i = 0; i < SHUB_NSENS; i++) {
 		struct shub_sensor *s = &h->sens[i];
 
-		if (s->type != type)
+		if (!s->indio || s->type != type)
 			continue;
 		memcpy(s->data, d, min_t(unsigned int, n, sizeof(s->data)));
 		s->have_sample = true;
@@ -948,8 +972,79 @@ static void shub_sample(struct shub *h, u8 type, const u8 *d, unsigned int n)
 	}
 }
 
+struct shub_android_layout {
+	const char *name;
+	u8 wire_bytes;
+	u8 report_bytes;
+};
+
+/* Samsung R8 (non-Picasso) sensor_list.h. The HAL looks these names up. */
+static const struct shub_android_layout shub_android_layouts[] = {
+	[0] = { "accelerometer_sensor", 6, 6 },
+	[1] = { "gyro_sensor", 12, 12 },
+	[2] = { "uncal_geomagnetic_sensor", 13, 13 },
+	[4] = { "geomagnetic_sensor", 8, 8 },
+	[5] = { "pressure_sensor", 6, 12 },
+	[7] = { "proximity_sensor", 11, 11 },
+	[9] = { "light_sensor", 30, 30 },
+	[13] = { "step_det_sensor", 1, 1 },
+	[14] = { "sig_motion_sensor", 1, 1 },
+	[15] = { "uncal_gyro_sensor", 24, 24 },
+	[16] = { "game_rotation_vector", 17, 17 },
+	[17] = { "rotation_vector_sensor", 17, 17 },
+	[18] = { "step_cnt_sensor", 4, 8 },
+	[26] = { "tilt_detector", 1, 1 },
+	[27] = { "pickup_gesture", 1, 1 },
+	[33] = { "uncal_accel_sensor", 12, 12 },
+	[40] = { .wire_bytes = 29 },
+	[SSP_META_STREAM] = { "meta_event", 0, 8 },
+};
+
+static void shub_android_push(struct shub_bbd *bbd, u8 id, const u8 *wire, u64 ts)
+{
+	const struct shub_android_layout *layout = &shub_android_layouts[id];
+	struct iio_dev *indio = bbd->streams[id];
+	u8 report[40] = { 0 };
+
+	if (!indio || !iio_device_try_claim_buffer_mode(indio))
+		return;
+	if (wire) {
+		if (id == 18) {
+			bbd->step_count += get_unaligned_le32(wire);
+			put_unaligned_le64(bbd->step_count, report);
+		} else if (id == 5) {
+			memcpy(report, wire, sizeof(u32));
+			put_unaligned_le32((s16)get_unaligned_le16(wire + 4), report + 4);
+		} else {
+			memcpy(report, wire, layout->report_bytes);
+		}
+	}
+	put_unaligned_le64(ts, report + layout->report_bytes);
+	iio_push_to_buffers(indio, report);
+	iio_device_release_buffer_mode(indio);
+}
+
+static void shub_android_flush_event(struct shub_bbd *bbd, u8 what, u8 id)
+{
+	u8 meta[8] = { 0 };
+
+	if (what != 1 || id >= SENSOR_TYPES || !bbd->streams[id])
+		return;
+	switch (id) {
+	case 0: case 1: case 2: case 4: case 5: case 13:
+	case 15: case 16: case 17:
+		shub_android_push(bbd, id, NULL, 0);
+		break;
+	default:
+		put_unaligned_le32(what, meta);
+		put_unaligned_le32(id, meta + 4);
+		shub_android_push(bbd, SSP_META_STREAM, meta, 0);
+	}
+}
+
 static void ssp_frame(struct shub *h, const u8 *f, unsigned int len)
 {
+	struct shub_bbd *bbd = h->bbd;
 	unsigned int i = 0, n;
 	u8 t;
 
@@ -976,6 +1071,13 @@ static void ssp_frame(struct shub *h, const u8 *f, unsigned int len)
 			break;
 		case HUB_TIME_SYNC:
 			break;
+		case HUB_META:
+			if (i + 2 > len)
+				return;
+			if (bbd)
+				shub_android_flush_event(bbd, f[i], f[i + 1]);
+			i += 2;
+			break;
 		case HUB_TS_OFFSET:
 			i += 8;
 			break;
@@ -989,9 +1091,20 @@ static void ssp_frame(struct shub *h, const u8 *f, unsigned int len)
 				return;
 			}
 			n = shub_data_len[t];
+			if (bbd && shub_android_layouts[t].wire_bytes)
+				n = shub_android_layouts[t].wire_bytes;
 			if (i + n + 8 > len)
 				return;
-			shub_sample(h, t, f + i, n);
+			if (bbd) {
+				u64 timestamp = get_unaligned_le64(f + i + n);
+
+				/* VDIS timestamp indexes require the SHUB_INT sync path. */
+				if (f[i - 2] == HUB_BYPASS_DATA && timestamp &&
+				    (atomic64_read(&bbd->stream_mask) & BIT_ULL(t)))
+					shub_android_push(bbd, t, f + i, timestamp);
+			} else {
+				shub_sample(h, t, f + i, n);
+			}
 			i += n + 8;
 			break;
 		default:	/* BIGDATA and anything unknown end the frame */
@@ -1087,8 +1200,8 @@ static void ssp_reset_parser(struct shub *h)
 }
 
 /* bbd_do_transfer: header now; data (write) or reply (read) via the parser */
-static int ssp_cmd(struct shub *h, u8 cmd, u16 opts, const u8 *wbuf, u8 *rbuf,
-		   u16 len)
+static int ssp_cmd_data(struct shub *h, u8 cmd, u16 opts, const u8 *wbuf, u8 *rbuf,
+			u16 len, u32 data)
 {
 	u8 hdr[SSP_HDR_LEN] = { cmd };
 	struct ssp_msg m = { .opts = opts, .len = len, .wbuf = wbuf, .rbuf = rbuf };
@@ -1099,6 +1212,7 @@ static int ssp_cmd(struct shub *h, u8 cmd, u16 opts, const u8 *wbuf, u8 *rbuf,
 	INIT_LIST_HEAD(&m.list);
 	put_unaligned_le16(len, hdr + 1);
 	put_unaligned_le16(opts, hdr + 3);
+	put_unaligned_le32(data, hdr + 5);
 
 	if (bbd)
 		mutex_lock(&bbd->ssp_transfer_lock);
@@ -1139,6 +1253,11 @@ out:
 	if (bbd)
 		mutex_unlock(&bbd->ssp_transfer_lock);
 	return ret;
+}
+
+static int ssp_cmd(struct shub *h, u8 cmd, u16 opts, const u8 *wbuf, u8 *rbuf, u16 len)
+{
+	return ssp_cmd_data(h, cmd, opts, wbuf, rbuf, len, 0);
 }
 
 static int ssp_read(struct shub *h, u8 cmd, u8 *buf, u16 len)
@@ -2077,6 +2196,117 @@ static int shub_register_iio(struct shub *h)
 	return ret;
 }
 
+static int shub_android_configure(struct shub_android_sensor *sensor, u8 cmd,
+				  u64 delay_ns, u32 latency, u8 flags)
+{
+	u32 delay = max_t(u32, 1, div_u64(delay_ns, NSEC_PER_MSEC));
+	u8 data[10] = { sensor->id };
+
+	put_unaligned_le32(delay, data + 1);
+	put_unaligned_le32(latency, data + 5);
+	data[9] = flags;
+	return ssp_write(sensor->hub, cmd, data,
+			 cmd == SSP_SENSOR_REMOVE ? 5 : sizeof(data));
+}
+
+static int shub_android_set_delay(struct shub_android_sensor *sensor, u64 delay,
+				  u32 latency, u8 flags)
+{
+	struct shub *h = sensor->hub;
+	int ret = 0;
+
+	if (!delay || delay > (u64)U32_MAX * NSEC_PER_MSEC || sensor->id == SSP_META_STREAM)
+		return -EINVAL;
+	mutex_lock(&h->sens_lock);
+	if (!READ_ONCE(h->bbd->hub))
+		ret = -ENODEV;
+	else if (atomic64_read(&h->bbd->stream_mask) & BIT_ULL(sensor->id))
+		ret = shub_android_configure(sensor, SSP_SENSOR_DELAY, delay, latency, flags);
+	if (!ret) {
+		sensor->delay_ns = delay;
+		sensor->latency_ms = latency;
+		sensor->flags = flags;
+	}
+	mutex_unlock(&h->sens_lock);
+	return ret;
+}
+
+static ssize_t poll_delay_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct shub_android_sensor *sensor = iio_priv(dev_to_iio_dev(dev));
+	u64 delay;
+
+	mutex_lock(&sensor->hub->sens_lock);
+	delay = sensor->delay_ns;
+	mutex_unlock(&sensor->hub->sens_lock);
+	return sysfs_emit(buf, "%llu\n", delay);
+}
+
+static ssize_t poll_delay_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct shub_android_sensor *sensor = iio_priv(dev_to_iio_dev(dev));
+	u64 delay;
+	int ret = kstrtou64(buf, 10, &delay);
+
+	if (!ret)
+		ret = shub_android_set_delay(sensor, delay, 0, 0);
+	return ret ? ret : (ssize_t)count;
+}
+
+static DEVICE_ATTR(poll_delay, 0664, poll_delay_show, poll_delay_store);
+
+static struct attribute *shub_android_iio_attrs[] = { &dev_attr_poll_delay.attr, NULL };
+static const struct attribute_group shub_android_iio_group = { .attrs = shub_android_iio_attrs };
+static const struct iio_info shub_android_iio_info = { .attrs = &shub_android_iio_group };
+
+static int shub_register_android_iio(struct shub *h)
+{
+	struct device *dev = &h->spi->dev;
+	struct shub_bbd *bbd = h->bbd;
+	unsigned int id;
+	int ret;
+
+	for (id = 0; id < ARRAY_SIZE(shub_android_layouts); id++) {
+		const struct shub_android_layout *layout = &shub_android_layouts[id];
+		unsigned int bytes = layout->report_bytes + sizeof(u64);
+		unsigned int repeat = bytes > 31 ? 2 : 1;
+		struct shub_android_sensor *sensor;
+		struct iio_dev *indio;
+
+		if (!layout->name)
+			continue;
+		if (WARN_ON(bytes % repeat || bytes / repeat > U8_MAX / 8))
+			return -EINVAL;
+		indio = devm_iio_device_alloc(dev, sizeof(*sensor));
+		if (!indio)
+			return -ENOMEM;
+		sensor = iio_priv(indio);
+		sensor->id = id;
+		sensor->hub = h;
+		sensor->delay_ns = 200 * NSEC_PER_MSEC;
+		sensor->channel = (struct iio_chan_spec) {
+			.type = IIO_TIMESTAMP, .scan_index = 0,
+			.scan_type = { .sign = 's', .realbits = bytes * 8 / repeat,
+				       .storagebits = bytes * 8 / repeat, .repeat = repeat,
+				       .endianness = IIO_LE },
+		};
+		indio->name = layout->name;
+		indio->channels = &sensor->channel;
+		indio->num_channels = 1;
+		indio->info = &shub_android_iio_info;
+		ret = devm_iio_kfifo_buffer_setup(dev, indio, NULL);
+		if (ret)
+			return ret;
+		indio->buffer->scan_timestamp = true;
+		ret = devm_iio_device_register(dev, indio);
+		if (ret)
+			return ret;
+		bbd->streams[id] = indio;
+	}
+	return 0;
+}
+
 /* ---------------------------------------------------------------- GNSS */
 
 /*
@@ -2451,18 +2681,25 @@ static void shub_bbd_init_ssp(struct work_struct *work)
 		shub_bbd_stop_ssp(bbd);
 		goto out;
 	}
-	complete_all(&h->booted);
-	if (!h->compass_added && (h->present & BIT_ULL(SENSOR_MAG))) {
-		h->compass_added = true;
-		queue_work(system_freezable_wq, &h->compass_work);
-	}
 	mutex_unlock(&bbd->lock);
 	mutex_lock(&h->sens_lock);
-	for (i = 0; i < SHUB_NSENS; i++) {
-		if (h->sens[i].enabled && shub_sensor_set(&h->sens[i], true))
-			h->sens[i].enabled = false;
+	for (i = 0; i < SENSOR_TYPES; i++) {
+		struct shub_android_sensor *sensor;
+
+		if (!bbd->streams[i] || !(atomic64_read(&bbd->stream_mask) & BIT_ULL(i)))
+			continue;
+		if (generation != READ_ONCE(bbd->generation))
+			break;
+		sensor = iio_priv(bbd->streams[i]);
+		if (shub_android_configure(sensor, SSP_SENSOR_ADD, sensor->delay_ns,
+					    sensor->latency_ms, sensor->flags))
+			dev_warn_ratelimited(&h->spi->dev, "could not restore sensor %d\n", i);
 	}
 	mutex_unlock(&h->sens_lock);
+	mutex_lock(&bbd->lock);
+	if (bbd->hub && bbd->generation == generation)
+		complete_all(&h->booted);
+	mutex_unlock(&bbd->lock);
 	return;
 out:
 	mutex_unlock(&bbd->lock);
@@ -2970,6 +3207,189 @@ static const struct file_operations shub_bbd_sensor_fops = {
 	.poll = shub_bbd_sensor_poll,
 };
 
+static ssize_t enable_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%llu\n", (u64)atomic64_read(&bbd->stream_mask));
+}
+
+static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
+			    const char *buf, size_t count)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	struct shub *h = READ_ONCE(bbd->hub);
+	u64 requested, active, changed;
+	unsigned int id;
+	int ret = kstrtou64(buf, 10, &requested);
+
+	if (ret || requested >> SENSOR_TYPES)
+		return -EINVAL;
+	if (!h)
+		return -ENODEV;
+	if (!completion_done(&h->booted))
+		return -EAGAIN;
+	mutex_lock(&h->sens_lock);
+	active = atomic64_read(&bbd->stream_mask);
+	changed = requested ^ active;
+	for (id = 0; id < SENSOR_TYPES; id++) {
+		if ((requested & BIT_ULL(id)) && (!bbd->streams[id] ||
+		    !(READ_ONCE(h->present) & BIT_ULL(id)))) {
+			ret = -EINVAL;
+			goto out;
+		}
+	}
+	for (id = 0; id < SENSOR_TYPES; id++) {
+		struct shub_android_sensor *sensor;
+		bool on;
+
+		if (!(changed & BIT_ULL(id)))
+			continue;
+		sensor = iio_priv(bbd->streams[id]);
+		on = requested & BIT_ULL(id);
+		ret = shub_android_configure(sensor, on ? SSP_SENSOR_ADD : SSP_SENSOR_REMOVE,
+					     sensor->delay_ns, sensor->latency_ms, sensor->flags);
+		if (ret)
+			break;
+		active ^= BIT_ULL(id);
+		atomic64_set(&bbd->stream_mask, active);
+	}
+out:
+	mutex_unlock(&h->sens_lock);
+	return ret ? ret : (ssize_t)count;
+}
+
+static ssize_t sensor_state_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	struct shub *h = READ_ONCE(bbd->hub);
+	u64 mask = 0;
+	unsigned int id;
+
+	if (!h)
+		return -ENODEV;
+	for (id = 0; id < SENSOR_TYPES; id++)
+		if (bbd->streams[id])
+			mask |= BIT_ULL(id);
+	return sysfs_emit(buf, "%llu\n", READ_ONCE(h->present) & mask);
+}
+
+static ssize_t ssp_flush_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	struct shub *h = READ_ONCE(bbd->hub);
+	unsigned int id;
+	u8 ack;
+	int ret;
+
+	if (kstrtouint(buf, 10, &id) || id >= SENSOR_TYPES)
+		return -EINVAL;
+	if (!h)
+		return -ENODEV;
+	mutex_lock(&h->sens_lock);
+	if (!(atomic64_read(&bbd->stream_mask) & BIT_ULL(id))) {
+		ret = -EINVAL;
+	} else {
+		ret = ssp_cmd_data(h, SSP_BATCH_FLUSH, AP2HUB_READ, NULL, &ack, 1, id);
+		if (!ret && !ack)
+			ret = -EIO;
+	}
+	mutex_unlock(&h->sens_lock);
+	return ret ? ret : (ssize_t)count;
+}
+
+static ssize_t ssp_control_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	struct shub *h = READ_ONCE(bbd->hub);
+	u8 hall;
+	int ret;
+
+	if (!h)
+		return -ENODEV;
+	if (!sysfs_streq(buf, "SSP:HALL_IC=0") && !sysfs_streq(buf, "SSP:HALL_IC=1"))
+		return -EOPNOTSUPP;
+	hall = sysfs_streq(buf, "SSP:HALL_IC=1");
+	ret = ssp_write(h, 0x96, &hall, 1);
+	return ret ? ret : (ssize_t)count;
+}
+
+static DEVICE_ATTR(enable, 0664, enable_show, enable_store);
+static DEVICE_ATTR_RO(sensor_state);
+static DEVICE_ATTR(ssp_flush, 0220, NULL, ssp_flush_store);
+static DEVICE_ATTR(ssp_control, 0220, NULL, ssp_control_store);
+
+static struct attribute *shub_android_sensors_attrs[] = {
+	&dev_attr_enable.attr, &dev_attr_sensor_state.attr, &dev_attr_ssp_flush.attr,
+	&dev_attr_ssp_control.attr, NULL,
+};
+ATTRIBUTE_GROUPS(shub_android_sensors);
+
+struct shub_android_batch {
+	__aligned_s64 timeout;
+	__aligned_s64 delay;
+	__s32 flags;
+	__u32 reserved;
+};
+
+static int shub_bbd_batch_open(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, batch);
+	int ret = 0;
+
+	mutex_lock(&bbd->lock);
+	if (bbd->hub)
+		kref_get(&bbd->ref);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&bbd->lock);
+	return ret ?: nonseekable_open(inode, file);
+}
+
+static int shub_bbd_batch_release(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, batch);
+
+	shub_bbd_put(bbd);
+	return 0;
+}
+
+static long shub_bbd_batch_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, batch);
+	struct shub_android_batch batch;
+	unsigned int id = cmd & 0xff;
+	long ret = 0;
+
+	if ((cmd & 0xff00) != 0xfc00 || id >= SENSOR_TYPES)
+		return -ENOTTY;
+	if (copy_from_user(&batch, (void __user *)arg, sizeof(batch)))
+		return -EFAULT;
+	if (batch.delay <= 0 || batch.timeout < 0 || batch.timeout > (s64)S32_MAX * NSEC_PER_MSEC ||
+	    batch.delay > (s64)U32_MAX * NSEC_PER_MSEC || batch.flags & ~3)
+		return -EINVAL;
+	down_read(&bbd->ops);
+	if (!READ_ONCE(bbd->hub))
+		ret = -ENODEV;
+	else if (!bbd->streams[id])
+		ret = -EINVAL;
+	else if (!(batch.flags & 1))
+		ret = shub_android_set_delay(iio_priv(bbd->streams[id]), batch.delay,
+					     div_u64(batch.timeout, NSEC_PER_MSEC), batch.flags);
+	up_read(&bbd->ops);
+	return ret;
+}
+
+static const struct file_operations shub_bbd_batch_fops = {
+	.owner = THIS_MODULE,
+	.open = shub_bbd_batch_open,
+	.release = shub_bbd_batch_release,
+	.unlocked_ioctl = shub_bbd_batch_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+};
+
 static void shub_bbd_exit(struct shub *h)
 {
 	struct shub_bbd *bbd = h->bbd;
@@ -2978,19 +3398,22 @@ static void shub_bbd_exit(struct shub *h)
 	shub_bbd_stop_ssp(bbd);
 	WRITE_ONCE(bbd->hub, NULL);
 	mutex_unlock(&bbd->lock);
+	down_write(&bbd->ops);
+	up_write(&bbd->ops);
 	wake_up_interruptible(&bbd->wait);
 	misc_deregister(&bbd->tty);
 	misc_deregister(&bbd->patch);
 	misc_deregister(&bbd->control);
 	misc_deregister(&bbd->sensor);
+	misc_deregister(&bbd->batch);
+	device_unregister(bbd->sensors_dev);
+	class_destroy(bbd->sensors_class);
 	device_unregister(bbd->gps_dev);
 	device_unregister(bbd->sensorhub_dev);
 	class_destroy(bbd->sec_class);
 	free_irq(h->irq, bbd);
 	cancel_delayed_work_sync(&bbd->receive);
 	cancel_work_sync(&bbd->init_ssp);
-	cancel_work_sync(&h->compass_work);
-	cancel_delayed_work_sync(&h->idle_work);
 	gpiod_set_value_cansleep(h->mcu_req, 0);
 	gpiod_set_value_cansleep(h->pwr_en, 0);
 	if (bbd->vdd_enabled)
@@ -3017,6 +3440,7 @@ static int shub_bbd_init(struct shub *h)
 	mutex_init(&bbd->lock);
 	mutex_init(&bbd->sensor_tx_lock);
 	mutex_init(&bbd->ssp_transfer_lock);
+	init_rwsem(&bbd->ops);
 	init_waitqueue_head(&bbd->wait);
 	INIT_DELAYED_WORK(&bbd->receive, shub_bbd_receive);
 	INIT_WORK(&bbd->init_ssp, shub_bbd_init_ssp);
@@ -3024,9 +3448,6 @@ static int shub_bbd_init(struct shub *h)
 	if (ret)
 		return ret;
 	ret = kfifo_alloc(&bbd->sensor_tx, BBD_RX_SIZE, GFP_KERNEL);
-	if (ret)
-		return ret;
-	ret = shub_register_iio(h);
 	if (ret)
 		return ret;
 	bbd->vdd_enabled = true;
@@ -3046,12 +3467,19 @@ static int shub_bbd_init(struct shub *h)
 		.minor = MISC_DYNAMIC_MINOR, .name = "bbd_sensor", .parent = dev,
 		.fops = &shub_bbd_sensor_fops, .mode = 0400,
 	};
+	bbd->batch = (struct miscdevice) {
+		.minor = MISC_DYNAMIC_MINOR, .name = "batch_io", .parent = dev,
+		.fops = &shub_bbd_batch_fops, .mode = 0600,
+	};
+	h->bbd = bbd;
+	ret = shub_register_android_iio(h);
+	if (ret)
+		goto free;
 	h->ws = wakeup_source_register(dev, "bcm4775-bbd-patch");
 	if (!h->ws) {
 		ret = -ENOMEM;
 		goto free;
 	}
-	h->bbd = bbd;
 	bbd->sec_class = class_create("sec");
 	if (IS_ERR(bbd->sec_class)) {
 		ret = PTR_ERR(bbd->sec_class);
@@ -3080,13 +3508,36 @@ static int shub_bbd_init(struct shub *h)
 	}
 	bbd->gps_dev = device_create_with_groups(bbd->sec_class, dev, 0, bbd,
 						 shub_bbd_gps_groups, "gps");
-	if (!IS_ERR(bbd->gps_dev)) {
-		mutex_lock(&bbd->lock);
-		WRITE_ONCE(bbd->hub, h);
-		mutex_unlock(&bbd->lock);
-		return 0;
+	if (IS_ERR(bbd->gps_dev)) {
+		ret = PTR_ERR(bbd->gps_dev);
+		goto mcu;
 	}
-	ret = PTR_ERR(bbd->gps_dev);
+	bbd->sensors_class = class_create("sensors");
+	if (IS_ERR(bbd->sensors_class)) {
+		ret = PTR_ERR(bbd->sensors_class);
+		goto gps;
+	}
+	bbd->sensors_dev = device_create_with_groups(bbd->sensors_class, dev, 0, bbd,
+						     shub_android_sensors_groups, "ssp_sensor");
+	if (IS_ERR(bbd->sensors_dev)) {
+		ret = PTR_ERR(bbd->sensors_dev);
+		goto sensors_class;
+	}
+	ret = misc_register(&bbd->batch);
+	if (ret)
+		goto sensors_dev;
+	mutex_lock(&bbd->lock);
+	WRITE_ONCE(bbd->hub, h);
+	mutex_unlock(&bbd->lock);
+	return 0;
+
+sensors_dev:
+	device_unregister(bbd->sensors_dev);
+sensors_class:
+	class_destroy(bbd->sensors_class);
+gps:
+	device_unregister(bbd->gps_dev);
+mcu:
 	device_unregister(bbd->sensorhub_dev);
 sensor:
 	misc_deregister(&bbd->sensor);
@@ -3104,7 +3555,6 @@ class:
 wakeup:
 	wakeup_source_unregister(h->ws);
 free:
-	h->bbd = NULL;
 	return ret;
 }
 

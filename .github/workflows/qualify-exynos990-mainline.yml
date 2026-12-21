@@ -148,6 +148,7 @@ jobs:
               drivers/media/platform/samsung/exynos-mscl/mscl.o \
               drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \
               drivers/tty/serial/{samsung_tty,samsung_bt}.o \
+              drivers/iio/industrialio-buffer.o drivers/iio/buffer/kfifo_buf.o \
               drivers/iio/common/bcm4775_shub/bcm4775-shub.o)
           elif [[ "$BUILD_R8S_MODULES" == "true" ]]; then
             build_targets+=(modules)
