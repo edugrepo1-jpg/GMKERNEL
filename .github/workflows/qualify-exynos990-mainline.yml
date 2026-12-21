@@ -18,6 +18,11 @@ on:
       - scripts/sleepyhead/prepare-android-shim.py
       - scripts/sleepyhead/r8s-android.its
   workflow_dispatch:
+    inputs:
+      r8s_checks_only:
+        description: Check the r8s DTB and changed driver objects only
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       r8s_boot_test:
@@ -31,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: exynos990-mainline-7-${{ github.sha }}-${{ inputs.r8s_boot_test || false }}-${{ inputs.include_modules || false }}
+  group: exynos990-mainline-7-${{ github.sha }}-${{ inputs.r8s_boot_test || false }}-${{ inputs.include_modules || false }}-${{ inputs.r8s_checks_only || false }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      R8S_BOOT_TEST: ${{ inputs.r8s_boot_test || false }}
+      R8S_BOOT_TEST: ${{ inputs.r8s_boot_test || inputs.r8s_checks_only || false }}
+      R8S_CHECKS_ONLY: ${{ inputs.r8s_checks_only || false }}
       BUILD_R8S_MODULES: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
     steps:
       - name: Checkout source
@@ -59,6 +65,7 @@ jobs:
         run: python3 -m unittest discover -s scripts/sleepyhead/tests
 
       - name: Stage the pinned Qualcomm QCA6390 firmware
+        if: ${{ !inputs.r8s_checks_only }}
         run: |
           bash scripts/sleepyhead/stage-r8s-wifi.sh "$RUNNER_TEMP/r8s-wifi"
           (cd "$RUNNER_TEMP/r8s-wifi" && sha256sum -c SHA256SUMS)
@@ -84,7 +91,9 @@ jobs:
           grep -Fx 'CONFIG_INITRAMFS_SOURCE=""' "$build_dir/.config"
           grep -Fx "CONFIG_EXTRA_FIRMWARE=\"$firmware\"" "$build_dir/.config"
           for setting in CONFIG_ANDROID_BINDERFS=y CONFIG_SECURITY_SELINUX=y CONFIG_EROFS_FS=y \
-                         CONFIG_F2FS_FS=y CONFIG_UNICODE=y CONFIG_SCSI_UFS_EXYNOS=y \
+                         CONFIG_F2FS_FS=y CONFIG_UNICODE=y CONFIG_FS_ENCRYPTION=y \
+                         CONFIG_FS_ENCRYPTION_INLINE_CRYPT=y CONFIG_SCSI_UFS_EXYNOS=y \
+                         CONFIG_SCSI_UFS_CRYPTO=y CONFIG_S3C2410_WATCHDOG=y \
                          CONFIG_CPUSETS_V1=y CONFIG_MEMCG_V1=y CONFIG_OVERLAY_FS=y \
                          CONFIG_MMC_BLOCK=y CONFIG_MMC_DW_EXYNOS=y CONFIG_REGULATOR_S2MPS11=y \
                          CONFIG_MFD_SYSCON=y; do
@@ -115,7 +124,7 @@ jobs:
             grep -Fx '# CONFIG_PANEL_BACKLIGHT_PAC_3_0 is not set' "$build_dir/.config"
           fi
 
-      - name: Compile common kernel, modules and device trees
+      - name: Compile and inspect selected targets
         shell: bash
         run: |
           export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -133,7 +142,12 @@ jobs:
           done <<< "$targets"
 
           build_targets=(Image "${dtbs[@]}")
-          if [[ "$BUILD_R8S_MODULES" == "true" ]]; then
+          if [[ "$R8S_CHECKS_ONLY" == "true" ]]; then
+            build_targets=("${dtbs[@]}" drivers/clk/samsung/clk-exynos990.o \
+              drivers/mmc/host/dw_mmc-exynos.o drivers/video/fbdev/exynos/dpu30/decon_core.o \
+              drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \
+              drivers/iio/common/bcm4775_shub/bcm4775-shub.o)
+          elif [[ "$BUILD_R8S_MODULES" == "true" ]]; then
             build_targets+=(modules)
           fi
           make O="$build_dir" -j"$(nproc)" "${build_targets[@]}"
@@ -141,7 +155,9 @@ jobs:
           artifact="$GITHUB_WORKSPACE/qualification"
           mkdir -p "$artifact"
           install -m 644 "$build_dir/.config" "$artifact/kernel.config"
-          install -m 644 "$build_dir/arch/arm64/boot/Image" "$artifact/"
+          if [[ "$R8S_CHECKS_ONLY" != "true" ]]; then
+            install -m 644 "$build_dir/arch/arm64/boot/Image" "$artifact/"
+          fi
           while IFS=$'\t' read -r device dtb; do
             install -m 644 "$build_dir/arch/arm64/boot/dts/exynos/$dtb" "$artifact/"
             compatible="$(fdtget -t s "$artifact/$dtb" / compatible)"
@@ -174,6 +190,10 @@ jobs:
             test "$(fdtget -t s "$board" "$sd" clock-names)" = 'biu ciu'
             test "$(fdtget -t u "$board" "$sd" bus-width)" = 4
             fdtget -t x "$board" "$sd" vmmc-supply "$sd" vqmmc-supply >/dev/null
+            nfc=/soc@0/usi@109d00c0/i2c@109d0000/nfc@27
+            test "$(fdtget -t s "$board" "$nfc" compatible)" = samsung,s3nrn4v
+            fdtget "$board" "$nfc" samsung,userspace-nci >/dev/null
+            fdtget -t x "$board" "$nfc" reg "$nfc" clk-req-gpios "$nfc" pvdd-supply >/dev/null
             test "$(fdtget -t s "$board" /soc@0/isp@17330000 status)" = disabled
             for node in /soc@0/csis@17070000 /soc@0/video-codec@186d0000 /i2c-cam-uw/camera@2d; do
               test "$(fdtget -t s -d okay "$board" "$node" status)" = okay
@@ -204,6 +224,9 @@ jobs:
             fi
             fdtget -t x "$board" /ea8079_ddi dynamic_freq
           fi
+          if [[ "$R8S_CHECKS_ONLY" == "true" ]]; then
+            exit 0
+          fi
           install -m 644 "$manifest" "$artifact/devices.json"
           install -m 644 "$RUNNER_TEMP/r8s-wifi/linux-firmware-commit" "$artifact/"
           cp -a "$RUNNER_TEMP/r8s-wifi/licenses" "$artifact/licenses"
@@ -213,6 +236,7 @@ jobs:
             linux-firmware-commit licenses/* > SHA256SUMS
 
       - name: Upload compilation evidence
+        if: ${{ !inputs.r8s_checks_only }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: exynos990-kernel7-compile-only
@@ -221,7 +245,7 @@ jobs:
           retention-days: 14
 
       - name: Checkout the pinned SM-G780F sensor hub firmware source
-        if: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
+        if: ${{ !inputs.r8s_checks_only && (!inputs.r8s_boot_test || inputs.include_modules) }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: a9dc6ff0cf9b0f852ccd420ff5319737d4e0d8ab
@@ -231,7 +255,7 @@ jobs:
           persist-credentials: false
 
       - name: Stage the r8s Android modules with their dependencies and firmware
-        if: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
+        if: ${{ !inputs.r8s_checks_only && (!inputs.r8s_boot_test || inputs.include_modules) }}
         shell: bash
         run: |
           export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -261,7 +285,7 @@ jobs:
             firmware-source-commit firmware/brcm/* lib/modules/* > SHA256SUMS)
 
       - name: Upload the r8s module bundle
-        if: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
+        if: ${{ !inputs.r8s_checks_only && (!inputs.r8s_boot_test || inputs.include_modules) }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: r8s-kernel7-android-modules
