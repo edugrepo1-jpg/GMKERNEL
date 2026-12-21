@@ -2088,8 +2088,11 @@ static ssize_t shub_gnss_write(struct file *f, const char __user *buf, size_t co
 		goto out;
 	/* the hub boots in the background; an opener can ask before it runs */
 	ret = wait_for_completion_interruptible_timeout(&h->booted, 10 * HZ);
-	if (ret < 0)
+	if (ret <= 0) {
+		if (!ret)
+			ret = -ETIMEDOUT;
 		goto out;
+	}
 	ret = shub_gnss_send(h, w[0], w + 1, count - 1) ?: count;
 out:
 	mutex_unlock(&g->lock);
@@ -2211,14 +2214,21 @@ static int shub_probe(struct spi_device *spi)
 		return -ENOMEM;
 
 	h->pwr_en = devm_gpiod_get(dev, "pwr-en", GPIOD_OUT_LOW);
+	if (IS_ERR(h->pwr_en))
+		return dev_err_probe(dev, PTR_ERR(h->pwr_en), "failed to get pwr-en\n");
 	h->mcu_req = devm_gpiod_get(dev, "mcu-req", GPIOD_OUT_LOW);
+	if (IS_ERR(h->mcu_req))
+		return dev_err_probe(dev, PTR_ERR(h->mcu_req), "failed to get mcu-req\n");
 	h->mcu_resp = devm_gpiod_get(dev, "mcu-resp", GPIOD_IN);
+	if (IS_ERR(h->mcu_resp))
+		return dev_err_probe(dev, PTR_ERR(h->mcu_resp), "failed to get mcu-resp\n");
 	/* optional: without it the hub is never told the AP sleeps (NULL is a no-op) */
 	h->ap_sleep = devm_gpiod_get_optional(dev, "ap-sleep", GPIOD_OUT_HIGH);
+	if (IS_ERR(h->ap_sleep))
+		return dev_err_probe(dev, PTR_ERR(h->ap_sleep), "failed to get ap-sleep\n");
 	h->host_req = devm_gpiod_get(dev, "host-req", GPIOD_IN);
-	if (IS_ERR(h->pwr_en) || IS_ERR(h->mcu_req) || IS_ERR(h->mcu_resp) ||
-	    IS_ERR(h->ap_sleep) || IS_ERR(h->host_req))
-		return dev_err_probe(dev, -EINVAL, "missing GPIOs\n");
+	if (IS_ERR(h->host_req))
+		return dev_err_probe(dev, PTR_ERR(h->host_req), "failed to get host-req\n");
 
 	h->board = spi_get_device_match_data(spi) ?: &shub_beyond0;
 	h->fw_name = h->board->fw_name;
@@ -2270,7 +2280,7 @@ static int shub_probe(struct spi_device *spi)
 	h->ws = wakeup_source_register(dev, "bcm4775-shub-reset");
 	if (!h->ws) {
 		ret = -ENOMEM;
-		goto err_reg;
+		goto err_clk;
 	}
 
 	h->irq = gpiod_to_irq(h->host_req);
@@ -2298,6 +2308,9 @@ static int shub_probe(struct spi_device *spi)
 err_ws:
 	shub_gnss_exit(h);
 	wakeup_source_unregister(h->ws);
+err_clk:
+	clk_put(h->ctl_clk[0]);
+	clk_put(h->ctl_clk[1]);
 err_reg:
 	regulator_disable(h->vdd);
 	return ret;
