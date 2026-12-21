@@ -237,6 +237,15 @@ config SERIAL_SAMSUNG_UARTS
 	  Select the number of available UART ports for the Samsung S3C
 	  serial driver
 
+config SERIAL_SAMSUNG_BT_POWER
+	bool "Samsung UART Bluetooth power control for the Android HAL"
+	depends on SERIAL_SAMSUNG=y && GPIOLIB && REGULATOR && RFKILL=y
+	help
+	  Support the Qualcomm Bluetooth HAL on boards which expose the
+	  controller as a regular ttySAC device plus /dev/btpower.
+	  The driver controls the shared supply, the Bluetooth reset line,
+	  and the wake signals used by the UART at both ends.
+
 config SERIAL_SAMSUNG_CONSOLE
 	bool "Support for console on Samsung SoC serial port"
 	depends on SERIAL_SAMSUNG

@@ -45,6 +45,8 @@
 
 #include <asm/irq.h>
 
+#include "samsung_bt.h"
+
 /* UART name and device definitions */
 
 #define S3C24XX_SERIAL_NAME	"ttySAC"
@@ -152,6 +154,7 @@ struct s3c24xx_uart_port {
 	const struct s3c2410_uartcfg	*cfg;
 
 	struct s3c24xx_uart_dma		*dma;
+	struct samsung_uart_bt		*bt;
 };
 
 static void s3c24xx_serial_tx_chars(struct s3c24xx_uart_port *ourport);
@@ -483,6 +486,8 @@ static void s3c24xx_serial_start_tx(struct uart_port *port)
 {
 	struct s3c24xx_uart_port *ourport = to_ourport(port);
 	struct tty_port *tport = &port->state->port;
+
+	samsung_uart_bt_tx(ourport->bt);
 
 	if (!ourport->tx_enabled) {
 		if (uart_cons_flow_enabled(port))
@@ -1956,6 +1961,12 @@ static int s3c24xx_serial_probe(struct platform_device *pdev)
 	ourport = &s3c24xx_serial_ports[index];
 
 	s3c24xx_serial_init_port_default(index);
+	ourport->bt = samsung_uart_bt_init(&pdev->dev);
+	if (IS_ERR(ourport->bt)) {
+		ret = PTR_ERR(ourport->bt);
+		ourport->bt = NULL;
+		return ret;
+	}
 
 	ourport->drv_data = s3c24xx_get_driver_data(pdev);
 	if (!ourport->drv_data) {

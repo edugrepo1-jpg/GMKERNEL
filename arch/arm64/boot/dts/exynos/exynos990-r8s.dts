@@ -26,6 +26,7 @@
 	aliases {
 		spi1 = &spi_14;
 		mmc2 = &microsd;
+		serial1 = &serial_1;
 		/*
 		 * Fixed I2C bus numbers, as they came up in address order before
 		 * the NFC's bus: the charger stays on i2c-0 for userspace tools.
@@ -275,30 +276,6 @@
 		startup-delay-us = <50000>;
 	};
 
-	/*
-	 * The QCA6390's own PMU, for the power sequencer hci_qca needs. It drives
-	 * BT_EN (stock bluetooth gpios[0], gpm16-0) on the same 0.95 V rail as the
-	 * Wi-Fi. WLAN_EN stays with wlan_en above, which the PCIe host enables.
-	 * The other supplies are always-on PMIC rails (stock lists only
-	 * VDD_WIFI_0P95), so they are left to dummies. The regulators child is
-	 * only what the sequencer matches the Bluetooth node against.
-	 */
-	qca6390-pmu {
-		compatible = "qcom,qca6390-pmu";
-		pinctrl-names = "default";
-		pinctrl-0 = <&bt_en_pins>;
-		vddaon-supply = <&buck4m>;
-		vddpmu-supply = <&buck4m>;
-		vddrfa0p95-supply = <&buck4m>;
-		bt-enable-gpios = <&gpm16 0 GPIO_ACTIVE_HIGH>;
-
-		regulators {
-			vreg_pmu_aon_0p59: ldo1 {
-				regulator-name = "vreg_pmu_aon_0p59";
-			};
-		};
-	};
-
 	/* the touchscreen's 3.0 V: downstream "tsp_ldo_en" on gpm21-0 */
 	tsp_vdd: regulator-tsp-vdd {
 		compatible = "regulator-fixed";
@@ -360,6 +337,8 @@
 		regulators {
 			buck4m: buck4m {
 				regulator-name = "vdd_wifi_0p95";
+				regulator-min-microvolt = <950000>;
+				regulator-max-microvolt = <950000>;
 			};
 
 			ldo2m: ldo2m {
@@ -426,6 +405,12 @@
 };
 
 &pinctrl_alive {
+	bt_host_wake_pins: bt-host-wake-pins {
+		samsung,pins = "gpa2-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+	};
+
 	sd2_cd: sd2-cd-pins {
 		samsung,pins = "gpa1-5";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
@@ -946,12 +931,13 @@
 };
 
 &serial_1 {
+	/* The ColorOS HAL owns the tty and controls the QCA6390 power lines. */
+	pinctrl-0 = <&uart1_bus_single &bt_en_pins &bt_wake_pins &bt_host_wake_pins>;
+	samsung,bt-enable-gpios = <&gpm16 0 GPIO_ACTIVE_HIGH>;
+	samsung,bt-wake-gpios = <&gpg1 1 GPIO_ACTIVE_HIGH>;
+	samsung,bt-host-wake-gpios = <&gpa2 3 GPIO_ACTIVE_HIGH>;
+	bt-vdd-supply = <&buck4m>;
 	status = "okay";
-
-	bluetooth {
-		compatible = "qcom,qca6390-bt";
-		vddaon-supply = <&vreg_pmu_aon_0p59>;
-	};
 };
 
 &usi_uart_bt {
@@ -979,6 +965,14 @@
 };
 
 &pinctrl_peric1 {
+	bt_wake_pins: bt-wake-pins {
+		samsung,pins = "gpg1-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
 	/*
 	 * The NFC chip's power-down (stock nfc_pd, "VEN"): high is off. The
 	 * driver drives it high at once; a function here would drive it low
