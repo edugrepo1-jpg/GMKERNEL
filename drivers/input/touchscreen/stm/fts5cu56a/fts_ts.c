@@ -41,6 +41,7 @@
 #include <linux/uaccess.h>
 #include <linux/firmware.h>
 #include <linux/regulator/consumer.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/of_gpio.h>
 #include <linux/input/mt.h>
 #ifdef CONFIG_SEC_SYSFS
