@@ -4,6 +4,8 @@
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/dma-mapping.h>
+#include <linux/dma-fence.h>
+#include <linux/file.h>
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/iopoll.h>
@@ -11,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/sync_file.h>
 #include <linux/workqueue.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -62,6 +65,13 @@
 #define MSCL_CID_CSC_RANGE    (MSCL_CID_BASE + 102)
 #define MSCL_CID_PROTECTION   (MSCL_CID_BASE + 201)
 
+/* Samsung's 4.19 V4L2 ABI uses request_fd's slot for the sync_file fd. */
+#define MSCL_CAP_FENCES       0x20000000
+#define MSCL_BUF_IN_FENCE     0x00200000
+#define MSCL_BUF_OUT_FENCE    0x00400000
+#define MSCL_FMT_NV12_P010    v4l2_fourcc('P', 'N', '1', '2')
+#define MSCL_FMT_NV12M_P010   v4l2_fourcc('P', 'M', '1', '2')
+
 struct mscl_format {
 	u32 fourcc;
 	u32 reg;
@@ -78,7 +88,9 @@ static const struct mscl_format mscl_formats[] = {
 	{ V4L2_PIX_FMT_NV21,   0x10, 1, 1, true },
 	{ V4L2_PIX_FMT_NV12M,  0x00, 1, 2, true },
 	{ V4L2_PIX_FMT_NV21M,  0x10, 1, 2, true },
-	{ V4L2_PIX_FMT_P010,   0x80, 2, 1, true },
+	{ V4L2_PIX_FMT_P010,   0xa0, 2, 1, true },
+	{ MSCL_FMT_NV12_P010,  0xa0, 2, 1, true },
+	{ MSCL_FMT_NV12M_P010, 0xa0, 2, 2, true },
 };
 
 struct mscl_frame {
@@ -116,9 +128,32 @@ struct mscl_ctx {
 	struct v4l2_ctrl *csc_range;
 };
 
-static struct mscl_ctx *mscl_fh(void *fh)
+struct mscl_buffer {
+	struct v4l2_m2m_buffer m2m;
+	struct dma_fence *in_fence;
+	struct dma_fence *out_fence;
+};
+
+static DEFINE_SPINLOCK(mscl_fence_lock);
+
+static const char *mscl_fence_name(struct dma_fence *fence)
 {
-	return container_of(fh, struct mscl_ctx, fh);
+	return "exynos-mscl";
+}
+
+static const struct dma_fence_ops mscl_fence_ops = {
+	.get_driver_name = mscl_fence_name,
+	.get_timeline_name = mscl_fence_name,
+};
+
+static struct mscl_ctx *mscl_context(struct file *file)
+{
+	return container_of(file_to_v4l2_fh(file), struct mscl_ctx, fh);
+}
+
+static struct mscl_buffer *mscl_vb(struct vb2_buffer *vb)
+{
+	return container_of(to_vb2_v4l2_buffer(vb), struct mscl_buffer, m2m.vb);
 }
 
 static struct mscl_frame *mscl_frame(struct mscl_ctx *ctx, enum v4l2_buf_type type)
@@ -181,6 +216,7 @@ static int mscl_querycap(struct file *file, void *fh, struct v4l2_capability *ca
 {
 	strscpy(cap->driver, "exynos5-scaler", sizeof(cap->driver));
 	strscpy(cap->card, "exynos5-scaler:m2m", sizeof(cap->card));
+	cap->capabilities |= MSCL_CAP_FENCES;
 	return 0;
 }
 
@@ -200,7 +236,7 @@ static int mscl_try_fmt(struct file *file, void *fh, struct v4l2_format *fmt)
 
 static int mscl_get_fmt(struct file *file, void *fh, struct v4l2_format *fmt)
 {
-	fmt->fmt.pix_mp = mscl_frame(mscl_fh(fh), fmt->type)->pix;
+	fmt->fmt.pix_mp = mscl_frame(mscl_context(file), fmt->type)->pix;
 	return 0;
 }
 
@@ -214,7 +250,7 @@ static void mscl_frame_set(struct mscl_frame *frame,
 
 static int mscl_set_fmt(struct file *file, void *fh, struct v4l2_format *fmt)
 {
-	struct mscl_ctx *ctx = mscl_fh(fh);
+	struct mscl_ctx *ctx = mscl_context(file);
 	struct mscl_frame *frame = mscl_frame(ctx, fmt->type);
 
 	if (vb2_is_busy(v4l2_m2m_get_vq(ctx->fh.m2m_ctx, fmt->type)))
@@ -229,7 +265,7 @@ static int mscl_set_fmt(struct file *file, void *fh, struct v4l2_format *fmt)
 
 static int mscl_get_sel(struct file *file, void *fh, struct v4l2_selection *sel)
 {
-	struct mscl_frame *frame = mscl_frame(mscl_fh(fh), sel->type);
+	struct mscl_frame *frame = mscl_frame(mscl_context(file), sel->type);
 
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
@@ -251,7 +287,7 @@ static int mscl_get_sel(struct file *file, void *fh, struct v4l2_selection *sel)
 
 static int mscl_set_sel(struct file *file, void *fh, struct v4l2_selection *sel)
 {
-	struct mscl_ctx *ctx = mscl_fh(fh);
+	struct mscl_ctx *ctx = mscl_context(file);
 	struct mscl_frame *frame = mscl_frame(ctx, sel->type);
 	struct v4l2_rect *r = &sel->r;
 	bool output = V4L2_TYPE_IS_OUTPUT(sel->type);
@@ -330,6 +366,100 @@ static void mscl_buf_queue(struct vb2_buffer *vb)
 	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
 }
 
+static void mscl_complete_fences(struct vb2_buffer *vb, int status)
+{
+	struct mscl_buffer *buf = mscl_vb(vb);
+
+	dma_fence_put(buf->in_fence);
+	buf->in_fence = NULL;
+	if (buf->out_fence) {
+		if (status)
+			dma_fence_set_error(buf->out_fence, status);
+		dma_fence_signal(buf->out_fence);
+		dma_fence_put(buf->out_fence);
+		buf->out_fence = NULL;
+	}
+}
+
+static void mscl_buf_cancel(struct vb2_buffer *vb)
+{
+	mscl_complete_fences(vb, -ECANCELED);
+}
+
+static int mscl_wait_input(struct vb2_buffer *vb)
+{
+	struct dma_fence *fence = mscl_vb(vb)->in_fence;
+	long ret;
+
+	if (!fence)
+		return 0;
+	ret = dma_fence_wait_timeout(fence, false, msecs_to_jiffies(500));
+	if (ret <= 0)
+		return ret ?: -ETIMEDOUT;
+	return min(dma_fence_get_status(fence), 0);
+}
+
+static int mscl_qbuf(struct file *file, void *fh, struct v4l2_buffer *buf)
+{
+	struct v4l2_m2m_ctx *m2m = file_to_v4l2_fh(file)->m2m_ctx;
+	struct vb2_queue *queue = v4l2_m2m_get_vq(m2m, buf->type);
+	struct vb2_buffer *vb = vb2_get_buffer(queue, buf->index);
+	unsigned int flags = buf->flags & (MSCL_BUF_IN_FENCE | MSCL_BUF_OUT_FENCE);
+	struct sync_file *sync = NULL;
+	struct mscl_buffer *mscl_buf;
+	int fd = -1, ret;
+
+	if (!flags)
+		return v4l2_m2m_ioctl_qbuf(file, fh, buf);
+	if (!vb || vb->state != VB2_BUF_STATE_DEQUEUED ||
+	    (buf->flags & V4L2_BUF_FLAG_REQUEST_FD))
+		return -EINVAL;
+	mscl_buf = mscl_vb(vb);
+	if (flags & MSCL_BUF_IN_FENCE) {
+		mscl_buf->in_fence = sync_file_get_fence(buf->request_fd);
+		if (!mscl_buf->in_fence)
+			return -EINVAL;
+	}
+	if (flags & MSCL_BUF_OUT_FENCE) {
+		fd = get_unused_fd_flags(O_CLOEXEC);
+		if (fd < 0) {
+			ret = fd;
+			goto cancel;
+		}
+		mscl_buf->out_fence = kzalloc_obj(struct dma_fence);
+		if (!mscl_buf->out_fence) {
+			ret = -ENOMEM;
+			goto cancel;
+		}
+		dma_fence_init(mscl_buf->out_fence, &mscl_fence_ops, &mscl_fence_lock,
+			       dma_fence_context_alloc(1), 1);
+		sync = sync_file_create(mscl_buf->out_fence);
+		if (!sync) {
+			ret = -ENOMEM;
+			goto cancel;
+		}
+	}
+	buf->flags &= ~flags;
+	buf->request_fd = 0;
+	ret = v4l2_m2m_ioctl_qbuf(file, fh, buf);
+	if (ret)
+		goto cancel;
+	buf->flags |= flags;
+	if (sync) {
+		fd_install(fd, sync->file);
+		buf->request_fd = fd;
+	}
+	return 0;
+
+cancel:
+	mscl_buf_cancel(vb);
+	if (sync)
+		fput(sync->file);
+	if (fd >= 0)
+		put_unused_fd(fd);
+	return ret;
+}
+
 static void mscl_stop_streaming(struct vb2_queue *q)
 {
 	struct mscl_ctx *ctx = vb2_get_drv_priv(q);
@@ -337,13 +467,17 @@ static void mscl_stop_streaming(struct vb2_queue *q)
 
 	while ((vb = V4L2_TYPE_IS_OUTPUT(q->type) ?
 		     v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx) :
-		     v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx)))
+		     v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx))) {
+		mscl_buf_cancel(&vb->vb2_buf);
 		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+	}
 }
 
 static const struct vb2_ops mscl_vb2_ops = {
 	.queue_setup = mscl_queue_setup,
 	.buf_prepare = mscl_buf_prepare,
+	.buf_finish = mscl_buf_cancel,
+	.buf_cleanup = mscl_buf_cancel,
 	.buf_queue = mscl_buf_queue,
 	.stop_streaming = mscl_stop_streaming,
 };
@@ -354,7 +488,7 @@ static int mscl_init_queue(struct mscl_ctx *ctx, struct vb2_queue *q,
 	q->type = type;
 	q->io_modes = VB2_MMAP | VB2_DMABUF;
 	q->drv_priv = ctx;
-	q->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
+	q->buf_struct_size = sizeof(struct mscl_buffer);
 	q->ops = &mscl_vb2_ops;
 	q->mem_ops = &vb2_dma_contig_memops;
 	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
@@ -544,7 +678,15 @@ static void mscl_work(struct work_struct *work)
 	struct mscl_ctx *ctx = v4l2_m2m_get_curr_priv(mscl->m2m);
 	struct vb2_v4l2_buffer *src = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
-	int ret = mscl_run(ctx, &src->vb2_buf, &dst->vb2_buf);
+	int ret;
+
+	ret = mscl_wait_input(&src->vb2_buf);
+	if (!ret)
+		ret = mscl_wait_input(&dst->vb2_buf);
+	if (!ret)
+		ret = mscl_run(ctx, &src->vb2_buf, &dst->vb2_buf);
+	mscl_complete_fences(&src->vb2_buf, ret);
+	mscl_complete_fences(&dst->vb2_buf, ret);
 
 	v4l2_m2m_buf_copy_metadata(src, dst);
 	v4l2_m2m_buf_done_and_job_finish(mscl->m2m, ctx->fh.m2m_ctx,
@@ -631,7 +773,7 @@ free_ctx:
 
 static int mscl_release(struct file *file)
 {
-	struct mscl_ctx *ctx = mscl_fh(file->private_data);
+	struct mscl_ctx *ctx = mscl_context(file);
 
 	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
 	v4l2_fh_del(&ctx->fh, file);
@@ -664,7 +806,7 @@ static const struct v4l2_ioctl_ops mscl_ioctls = {
 	.vidioc_s_selection = mscl_set_sel,
 	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
-	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
+	.vidioc_qbuf = mscl_qbuf,
 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,

@@ -4,6 +4,7 @@ config VIDEO_EXYNOS990_MSCL
 	depends on VIDEO_DEV=y && ARCH_EXYNOS && EXYNOS_IOMMU
 	select V4L2_MEM2MEM_DEV
 	select VIDEOBUF2_DMA_CONTIG
+	select SYNC_FILE
 	help
 	  Enable the Exynos 990 multi-scaler as a V4L2 memory-to-memory
 	  device for scaling, cropping and converting linear RGB and YUV.
