@@ -145,6 +145,7 @@ jobs:
           if [[ "$R8S_CHECKS_ONLY" == "true" ]]; then
             build_targets=("${dtbs[@]}" drivers/clk/samsung/clk-exynos990.o \
               drivers/mmc/host/dw_mmc-exynos.o drivers/video/fbdev/exynos/dpu30/decon_core.o \
+              drivers/media/platform/samsung/exynos-mscl/mscl.o \
               drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \
               drivers/tty/serial/{samsung_tty,samsung_bt}.o \
               drivers/iio/common/bcm4775_shub/bcm4775-shub.o)
@@ -204,6 +205,12 @@ jobs:
               echo '::error::The ColorOS Bluetooth HAL requires ttySAC1 without a serdev child'
               exit 1
             fi
+            mscl=/soc@0/scaler@18b10000
+            test "$(fdtget -t s "$board" /aliases scaler0)" = "$mscl"
+            test "$(fdtget -t x "$board" "$mscl" reg)" = '18b10000 3000'
+            test "$(fdtget -t u "$board" "$mscl" interrupts)" = '0 289 4'
+            test "$(fdtget -t x "$board" /soc@0/iommu@18b90000 reg)" = '18b90000 9000'
+            fdtget -t x "$board" "$mscl" iommus "$mscl" power-domains >/dev/null
             test "$(fdtget -t s "$board" /soc@0/isp@17330000 status)" = disabled
             for node in /soc@0/csis@17070000 /soc@0/video-codec@186d0000 /i2c-cam-uw/camera@2d; do
               test "$(fdtget -t s -d okay "$board" "$node" status)" = okay
