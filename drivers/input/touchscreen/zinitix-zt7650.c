@@ -10,6 +10,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/device.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
@@ -18,6 +19,7 @@
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 
 #define ZT_SWRESET_CMD			0x0000
@@ -92,6 +94,8 @@ struct zt7650 {
 	struct input_dev *input;
 	struct touchscreen_properties prop;
 	struct regulator *vdd;
+	struct class *sec_class;
+	struct device *sec_tsp;
 	bool running;
 	struct zt_event ev[ZT_MAX_FINGERS];
 };
@@ -375,12 +379,69 @@ static void zt7650_close(struct input_dev *input)
 	zt7650_stop(input_get_drvdata(input));
 }
 
+static ssize_t enabled_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct input_dev *input = to_input_dev(dev);
+	struct zt7650 *zt = input_get_drvdata(input);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(zt->running));
+}
+static DEVICE_ATTR_RO(enabled);
+
+static void zt7650_remove_sec_tsp(void *data)
+{
+	struct zt7650 *zt = data;
+
+	sysfs_remove_link(&zt->sec_tsp->kobj, "input");
+	device_unregister(zt->sec_tsp);
+	class_destroy(zt->sec_class);
+	device_remove_file(&zt->input->dev, &dev_attr_enabled);
+}
+
+static int zt7650_register_sec_tsp(struct zt7650 *zt)
+{
+	struct device *parent = &zt->client->dev;
+	int error;
+
+	error = device_create_file(&zt->input->dev, &dev_attr_enabled);
+	if (error)
+		return error;
+
+	zt->sec_class = class_create("sec");
+	if (IS_ERR(zt->sec_class)) {
+		error = PTR_ERR(zt->sec_class);
+		goto remove_attribute;
+	}
+
+	zt->sec_tsp = device_create(zt->sec_class, parent, 0, NULL, "tsp");
+	if (IS_ERR(zt->sec_tsp)) {
+		error = PTR_ERR(zt->sec_tsp);
+		goto destroy_class;
+	}
+
+	error = sysfs_create_link(&zt->sec_tsp->kobj, &zt->input->dev.kobj, "input");
+	if (error)
+		goto unregister_tsp;
+
+	return devm_add_action_or_reset(parent, zt7650_remove_sec_tsp, zt);
+
+unregister_tsp:
+	device_unregister(zt->sec_tsp);
+destroy_class:
+	class_destroy(zt->sec_class);
+remove_attribute:
+	device_remove_file(&zt->input->dev, &dev_attr_enabled);
+	return error;
+}
+
 static int zt7650_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct input_dev *input;
 	struct zt7650 *zt;
 	u16 rev, fw, minor, data, xres, yres, fingers;
+	bool samsung_input;
 	int error;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
@@ -402,7 +463,8 @@ static int zt7650_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	zt->input = input;
-	input->name = "Zinitix ZT7650 Touchscreen";
+	samsung_input = device_property_read_bool(dev, "samsung,legacy-input");
+	input->name = samsung_input ? "sec_touchscreen" : "Zinitix ZT7650 Touchscreen";
 	input->phys = "i2c/zt7650";
 	input->id.bustype = BUS_I2C;
 	input->open = zt7650_open;
@@ -451,6 +513,13 @@ static int zt7650_probe(struct i2c_client *client)
 	error = input_register_device(input);
 	if (error)
 		return dev_err_probe(dev, error, "failed to register the input device\n");
+
+	/* The Samsung HAL follows this link to the real input device. */
+	if (samsung_input) {
+		error = zt7650_register_sec_tsp(zt);
+		if (error)
+			dev_warn(dev, "could not expose the Samsung input link: %d\n", error);
+	}
 
 	return 0;
 }

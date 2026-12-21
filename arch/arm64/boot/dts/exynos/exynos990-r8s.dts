@@ -795,6 +795,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&tsp_int>;
 		vdd-supply = <&tsp_vdd>;
+		samsung,legacy-input;
 		touchscreen-size-x = <1080>;
 		touchscreen-size-y = <2400>;
 	};

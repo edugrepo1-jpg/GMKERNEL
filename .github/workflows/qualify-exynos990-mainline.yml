@@ -154,6 +154,7 @@ jobs:
               test "$(fdtget -t s "$board" "$node" status)" = disabled
               fdtget -t x "$board" "$node" reg
             done
+            fdtget "$board" /soc@0/usi@108d00c0/i2c@108d0000/touchscreen@20 samsung,legacy-input
             fdtget -t x "$board" /ea8079_ddi dynamic_freq
           fi
           install -m 644 "$manifest" "$artifact/devices.json"
