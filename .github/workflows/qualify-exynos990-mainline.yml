@@ -61,7 +61,7 @@ jobs:
             bc bison device-tree-compiler flex gcc-aarch64-linux-gnu jq \
             kmod libelf-dev libssl-dev make pahole zstd
 
-      - name: Test the Android module packager
+      - name: Test the Android module packager and G2D layouts
         run: python3 -m unittest discover -s scripts/sleepyhead/tests
 
       - name: Checkout the pinned SM-G780F sensor hub firmware source

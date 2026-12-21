@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Non-protected Samsung Exynos 990 G2D command-queue interface. */
+#include <linux/bitmap.h>
 #include <linux/clk.h>
 #include <linux/compat.h>
 #include <linux/completion.h>
@@ -18,10 +19,13 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/sync_file.h>
 #include <linux/uaccess.h>
 
 #include "g2d-uapi.h"
+#include "g2d-hdr.h"
+#include "g2d-layout.h"
 
 #define G2D_RESET		0x000
 #define G2D_GLOBAL_RESET	GENMASK(1, 0)
@@ -39,11 +43,17 @@
 #define G2D_JOB_STATE		0x0a0
 #define G2D_LAYER_UPDATE	0x108
 #define G2D_TARGET		0x120
+#define G2D_TILE_ORDER		0x1a0
 #define G2D_SPLIT_TILE		0x1a4
 #define G2D_SOURCE(i)		(((i) + 2) << 8)
-#define G2D_QUEUE_BYTES		4096
+#define G2D_QUEUE_COMMANDS	2048
+#define G2D_QUEUE_BYTES		(G2D_QUEUE_COMMANDS * sizeof(struct g2d_command))
+#define G2D_LAYER_ADDRESSES	4
+#define G2D_HEADER_COMMANDS	(3 + G2D_HDR_SLOTS)
+#define G2D_MAX_EXTRA		(G2D_QUEUE_COMMANDS - G2D_HEADER_COMMANDS - 2 - \
+				 G2DSFR_DST_FIELD_COUNT - G2D_LAYER_ADDRESSES - \
+				 G2D_MAX_IMAGES * (G2DSFR_SRC_FIELD_COUNT + G2D_LAYER_ADDRESSES) - 7)
 #define G2D_JOB_TIMEOUT		msecs_to_jiffies(500)
-#define G2D_COORD_LIMIT		8192
 #define G2D_SCALE_ONE		BIT(16)
 
 struct g2d_command {
@@ -85,7 +95,13 @@ struct g2d_mapping {
 struct g2d_request {
 	struct g2d_task_data task;
 	struct g2d_layer_data sources[G2D_MAX_IMAGES];
-	struct g2d_mapping maps[G2D_MAX_IMAGES + 1];
+	struct g2d_mapping maps[G2D_MAX_IMAGES + 1][2];
+	unsigned long deadline;
+	size_t target_y_size;
+	unsigned int rotated_pixels;
+	unsigned int normal_pixels;
+	u32 hdr_slots;
+	bool target_yuv420;
 };
 
 struct g2d_register {
@@ -97,7 +113,8 @@ static const struct g2d_register g2d_target_registers[] = {
 	{ 0x04, 0x1ffff }, { 0x0c, U32_MAX },
 	{ 0x10, 0x1fff }, { 0x14, 0x1fff }, { 0x18, 0x3fff },
 	{ 0x1c, 0x3fff }, { 0x40, 0x3fff }, { 0x44, 0x3fff },
-	{ 0x58, 0 }, { 0x70, 0 }, { 0x74, 0 }, { 0x78, 0 }, { 0x7c, 0 },
+	{ 0x58, 0x0000f714 }, { 0x70, 0x3fff }, { 0x74, 0xffff },
+	{ 0x78, 0x3fff }, { 0x7c, 0xffff },
 };
 
 static const struct g2d_register g2d_source_registers[] = {
@@ -109,15 +126,13 @@ static const struct g2d_register g2d_source_registers[] = {
 	{ 0x18, 0x3fff }, { 0x48, 3 }, { 0x4c, 0x3fffffff },
 	{ 0x50, 0x3fffffff }, { 0x54, 0xffff }, { 0x58, 0xffff },
 	{ 0x5c, U32_MAX }, { 0x60, U32_MAX }, { 0x3c, 0x0035ffff },
-	{ 0x88, 0 }, { 0x90, 0 }, { 0xa0, 0 }, { 0xa4, 0 },
-	{ 0xa8, 0 }, { 0xac, 0 },
+	{ 0x88, 0x10000017 }, { 0x90, 0x000011b3 },
+	{ 0xa0, 0x3fff }, { 0xa4, 0xffff }, { 0xa8, 0x3fff }, { 0xac, 0xffff },
 };
 
 static_assert(ARRAY_SIZE(g2d_target_registers) == G2DSFR_DST_FIELD_COUNT);
 static_assert(ARRAY_SIZE(g2d_source_registers) == G2DSFR_SRC_FIELD_COUNT);
-static_assert(ALIGN(G2D_MAX_IMAGES * (G2DSFR_SRC_FIELD_COUNT + 1) +
-		    G2DSFR_DST_FIELD_COUNT + 5, 8) *
-	      sizeof(struct g2d_command) <= G2D_QUEUE_BYTES);
+static_assert(G2D_MAX_EXTRA >= 1210); /* Four HDR slots plus five CSC matrices. */
 static_assert(sizeof(struct g2d_task_data) == 272);
 static_assert(sizeof(struct g2d_performance_data) == 872);
 
@@ -127,31 +142,6 @@ static void g2d_emit(struct g2d_device *g2d, u32 offset, u32 value)
 		.offset = cpu_to_le32(offset),
 		.value = cpu_to_le32(value),
 	};
-}
-
-static unsigned int g2d_rgb_bytes(u32 mode)
-{
-	switch (mode) {
-	case 0x3210:     /* ARGB8888 */
-	case 0x3012:     /* ABGR8888 */
-	case 0x5210:     /* XRGB8888 */
-	case 0x5012:     /* XBGR8888 */
-	case 0xe3012:    /* ABGR2101010 */
-		return 4;
-	case 0x15210:    /* RGB565 */
-	case 0x15012:    /* BGR565 */
-		return 2;
-	case 0x35210:    /* RGB888 */
-		return 3;
-	default:
-		return 0;
-	}
-}
-
-static bool g2d_rect_valid(const u32 *coords, u32 width, u32 height)
-{
-	return coords[0] < coords[2] && coords[1] < coords[3] &&
-	       coords[2] <= width && coords[3] <= height;
 }
 
 static bool g2d_blend_valid(u32 blend)
@@ -164,7 +154,15 @@ static bool g2d_blend_valid(u32 blend)
 	return true;
 }
 
-static int g2d_wait_acquire(const struct g2d_layer_data *layer)
+static unsigned long g2d_time_left(unsigned long deadline)
+{
+	unsigned long now = jiffies;
+
+	return time_before(now, deadline) ? deadline - now : 0;
+}
+
+static int g2d_wait_acquire(const struct g2d_layer_data *layer,
+			    unsigned long deadline)
 {
 	struct dma_fence *fence;
 	long ret;
@@ -174,7 +172,7 @@ static int g2d_wait_acquire(const struct g2d_layer_data *layer)
 	fence = sync_file_get_fence(layer->fence);
 	if (!fence)
 		return -EINVAL;
-	ret = dma_fence_wait_timeout(fence, true, G2D_JOB_TIMEOUT);
+	ret = dma_fence_wait_timeout(fence, true, g2d_time_left(deadline));
 	if (ret > 0)
 		ret = min(dma_fence_get_status(fence), 0);
 	else if (!ret)
@@ -184,31 +182,39 @@ static int g2d_wait_acquire(const struct g2d_layer_data *layer)
 }
 
 static int g2d_map(struct g2d_device *g2d, struct g2d_request *req,
-		   const struct g2d_layer_data *layer, unsigned int index,
-		   size_t payload)
+		   const struct g2d_buffer_data *buffer, unsigned int index,
+		   unsigned int plane, size_t payload, unsigned int alignment)
 {
-	struct g2d_mapping *map = &req->maps[index];
-	const struct g2d_buffer_data *buffer = &layer->buffer[0];
+	struct g2d_mapping *map = &req->maps[index][plane];
 	unsigned int offset = buffer->dmabuf.offset;
 	size_t end;
 	long ret;
 
-	if (layer->buffer_type != G2D_BUFTYPE_DMABUF || layer->num_buffers != 1)
-		return -EOPNOTSUPP;
-	if (buffer->length < payload || check_add_overflow((size_t)offset, payload, &end))
+	if (!payload || buffer->length < payload ||
+	    check_add_overflow((size_t)offset, payload, &end))
 		return -EINVAL;
-	ret = g2d_wait_acquire(layer);
-	if (ret)
-		return ret;
 
 	map->buf = dma_buf_get(buffer->dmabuf.fd);
 	if (IS_ERR(map->buf))
 		return PTR_ERR(map->buf);
-	if (map->buf->size < end || (index && map->buf == req->maps[0].buf))
+	if (map->buf->size < end ||
+	    (index && (map->buf == req->maps[0][0].buf ||
+		       map->buf == req->maps[0][1].buf)))
 		return -EINVAL;
 
+	/*
+	 * Two plane descriptors may refer to the same DMA-BUF at different
+	 * offsets. The destination may only use disjoint plane ranges.
+	 */
+	if (!index && plane && map->buf == req->maps[0][0].buf) {
+		u32 y_offset = req->task.target.buffer[0].dmabuf.offset;
+
+		if (offset < y_offset + (u64)req->target_y_size && y_offset < end)
+			return -EINVAL;
+	}
+
 	ret = dma_resv_wait_timeout(map->buf->resv, dma_resv_usage_rw(!index),
-				   true, G2D_JOB_TIMEOUT);
+				   true, g2d_time_left(req->deadline));
 	if (ret <= 0)
 		return ret ?: -ETIMEDOUT;
 
@@ -222,7 +228,7 @@ static int g2d_map(struct g2d_device *g2d, struct g2d_request *req,
 	if (!map->sgt->nents || sg_dma_len(map->sgt->sgl) < end)
 		return -EINVAL;
 	map->address = sg_dma_address(map->sgt->sgl) + offset;
-	if (!IS_ALIGNED(map->address, 4) ||
+	if (!IS_ALIGNED(map->address, alignment) ||
 	    (u64)map->address + payload - 1 > U32_MAX)
 		return -EINVAL;
 
@@ -232,16 +238,76 @@ static int g2d_map(struct g2d_device *g2d, struct g2d_request *req,
 static void g2d_unmap(struct g2d_request *req)
 {
 	for (int i = req->task.num_source; i >= 0; i--) {
-		struct g2d_mapping *map = &req->maps[i];
+		for (unsigned int j = 0; j < ARRAY_SIZE(req->maps[i]); j++) {
+			struct g2d_mapping *map = &req->maps[i][j];
 
-		if (!IS_ERR_OR_NULL(map->sgt))
-			dma_buf_unmap_attachment_unlocked(map->attachment,
-							 map->sgt, map->direction);
-		if (!IS_ERR_OR_NULL(map->attachment))
-			dma_buf_detach(map->buf, map->attachment);
-		if (!IS_ERR_OR_NULL(map->buf))
-			dma_buf_put(map->buf);
+			if (!IS_ERR_OR_NULL(map->sgt))
+				dma_buf_unmap_attachment_unlocked(map->attachment,
+								 map->sgt, map->direction);
+			if (!IS_ERR_OR_NULL(map->attachment))
+				dma_buf_detach(map->buf, map->attachment);
+			if (!IS_ERR_OR_NULL(map->buf))
+				dma_buf_put(map->buf);
+		}
 	}
+}
+
+static int g2d_prepare_addresses(struct g2d_device *g2d, struct g2d_request *req,
+				  const struct g2d_layer_data *layer,
+				  const struct g2d_layout *layout,
+				  unsigned int index, u32 mode, u32 base)
+{
+	size_t ysize = layout->data[0] + layout->header[0];
+	size_t csize = layout->data[1] + layout->header[1];
+	bool separate = layer->num_buffers == 2;
+	dma_addr_t y, c;
+	int ret;
+
+	if (layer->buffer_type != G2D_BUFTYPE_DMABUF ||
+	    !layer->num_buffers || layer->num_buffers > (csize ? 2 : 1))
+		return -EOPNOTSUPP;
+	ret = g2d_wait_acquire(layer, req->deadline);
+	if (ret)
+		return ret;
+	if (!index)
+		req->target_y_size = ysize;
+	ret = g2d_map(g2d, req, &layer->buffer[0], index, 0,
+		      ysize + (separate ? 0 : csize), layout->alignment);
+	if (ret)
+		return ret;
+
+	y = req->maps[index][0].address;
+	if (mode & G2D_AFBC) {
+		g2d_emit(g2d, base + (index ? 0x64 : 0x30), y);
+		g2d_emit(g2d, base + (index ? 0x68 : 0x34),
+			 y + (index ? 0 : layout->header[0]));
+		return 0;
+	}
+	if (!csize) {
+		g2d_emit(g2d, base + (index ? 0x1c : 0x00), y);
+		return 0;
+	}
+
+	if (separate) {
+		ret = g2d_map(g2d, req, &layer->buffer[1], index, 1,
+			      csize, layout->alignment);
+		if (ret)
+			return ret;
+		c = req->maps[index][1].address;
+	} else {
+		c = y + ysize;
+	}
+
+	if (mode & G2D_SBWC) {
+		g2d_emit(g2d, base + (index ? 0x68 : 0x34), y);
+		g2d_emit(g2d, base + (index ? 0x84 : 0x54), c);
+		g2d_emit(g2d, base + (index ? 0x64 : 0x30), y + layout->data[0]);
+		g2d_emit(g2d, base + (index ? 0x80 : 0x50), c + layout->data[1]);
+	} else {
+		g2d_emit(g2d, base + (index ? 0x1c : 0x00), y);
+		g2d_emit(g2d, base + (index ? 0x80 : 0x50), c);
+	}
+	return 0;
 }
 
 static int g2d_prepare_layer(struct g2d_device *g2d, struct g2d_request *req,
@@ -256,8 +322,9 @@ static int g2d_prepare_layer(struct g2d_device *g2d, struct g2d_request *req,
 				     ARRAY_SIZE(g2d_target_registers);
 	u32 base = index ? G2D_SOURCE(index - 1) : G2D_TARGET;
 	u32 allowed = G2D_LAYERFLAG_ACQUIRE_FENCE | G2D_LAYERFLAG_NO_CACHECLEAN |
-		      G2D_LAYERFLAG_NO_CACHEINV;
-	u32 width, height, stride, bpp;
+		      G2D_LAYERFLAG_NO_CACHEINV | G2D_LAYERFLAG_MFC_STRIDE;
+	struct g2d_layout layout;
+	u32 mode;
 	bool fill = index && (layer->flags & G2D_LAYERFLAG_COLORFILL);
 	int ret;
 
@@ -272,16 +339,10 @@ static int g2d_prepare_layer(struct g2d_device *g2d, struct g2d_request *req,
 		if (vals[i] & ~regs[i].mask)
 			return -EOPNOTSUPP;
 
-	width = vals[G2DSFR_IMG_WIDTH];
-	height = vals[G2DSFR_IMG_HEIGHT];
-	stride = vals[G2DSFR_IMG_STRIDE];
-	bpp = g2d_rgb_bytes(vals[G2DSFR_IMG_COLORMODE]);
-	if (!bpp)
-		return -EOPNOTSUPP;
-	if (width > G2D_COORD_LIMIT || height > G2D_COORD_LIMIT ||
-	    !g2d_rect_valid(&vals[G2DSFR_IMG_LEFT], width, height) ||
-	    (!fill && stride < width * bpp))
-		return -EINVAL;
+	mode = vals[G2DSFR_IMG_COLORMODE];
+	ret = g2d_get_layout(vals, index, fill, layer->flags, &layout);
+	if (ret)
+		return ret;
 
 	if (index) {
 		u32 scale = vals[G2DSFR_SRC_SCALECONTROL];
@@ -294,8 +355,18 @@ static int g2d_prepare_layer(struct g2d_device *g2d, struct g2d_request *req,
 		    !g2d_blend_valid(vals[G2DSFR_SRC_BLEND]) ||
 		    vals[G2DSFR_SRC_SELECT] != fill)
 			return -EINVAL;
-		if (vals[G2DSFR_SRC_ROTATE] & 1)
+		if (vals[G2DSFR_SRC_ROTATE] & 1) {
+			req->rotated_pixels += in_x * in_y;
 			swap(out_x, out_y);
+		} else {
+			req->normal_pixels += in_x * in_y;
+		}
+
+		if (vals[G2DSFR_SRC_COMMAND] & BIT(24)) {
+			if (!(vals[G2DSFR_SRC_HDRMODE] & BIT(12)))
+				return -EINVAL;
+			req->hdr_slots |= BIT(vals[G2DSFR_SRC_HDRMODE] & 3);
+		}
 		if (!fill && !scale && (in_x != out_x || in_y != out_y))
 			return -EINVAL;
 		/* Predefined filters only. The command DMA never accepts raw SFRs. */
@@ -308,23 +379,103 @@ static int g2d_prepare_layer(struct g2d_device *g2d, struct g2d_request *req,
 			vals[G2DSFR_SRC_YPHASE] = 0;
 		}
 	} else {
-		target[0] = width;
-		target[1] = height;
+		target[0] = layout.width;
+		target[1] = layout.height;
+		req->target_yuv420 = (mode & GENMASK(19, 16)) == G2D_FORMAT_YUV420;
 	}
 
 	if (fill) {
 		if (layer->buffer_type != G2D_BUFTYPE_EMPTY || layer->num_buffers)
 			return -EINVAL;
 	} else {
-		ret = g2d_map(g2d, req, layer, index, (size_t)stride * height);
+		ret = g2d_prepare_addresses(g2d, req, layer, &layout, index, mode, base);
 		if (ret)
 			return ret;
-		g2d_emit(g2d, base + (index ? 0x1c : 0), req->maps[index].address);
 	}
 
 	for (unsigned int i = 0; i < count; i++)
 		g2d_emit(g2d, base + regs[i].offset, vals[i]);
 	return 0;
+}
+
+static bool g2d_hdr_slot_complete(const unsigned long *written, unsigned int base,
+				  u32 stages)
+{
+	static const struct {
+		u16 first;
+		u16 last;
+		u8 bit;
+	} required[] = {
+		{ 0x00c, 0x090, 0 },
+		{ 0x094, 0x398, 1 },
+		{ 0x39c, 0x3bc, 2 },
+		{ 0x434, 0x43c, 5 },
+		{ 0x44c, 0x510, 5 },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(required); i++) {
+		unsigned int first = base + required[i].first / 4;
+		unsigned int end = base + required[i].last / 4 + 1;
+
+		if ((stages & BIT(required[i].bit)) &&
+		    find_next_zero_bit(written, end, first) != end)
+			return false;
+	}
+	return true;
+}
+
+static int g2d_prepare_coefficients(struct g2d_device *g2d,
+				     const struct g2d_request *req)
+{
+	const struct g2d_commands *cmd = &req->task.commands;
+	DECLARE_BITMAP(written, G2D_HDR_SLOTS * G2D_HDR_SLOT_SIZE / 4) = {};
+	u32 stages[G2D_HDR_SLOTS] = {};
+	unsigned int enabled = 0;
+	struct g2d_reg *regs;
+	int ret = 0;
+
+	if (!cmd->num_extra_regs)
+		return req->hdr_slots ? -EINVAL : 0;
+
+	regs = memdup_array_user(cmd->extra, cmd->num_extra_regs, sizeof(*regs));
+	if (IS_ERR(regs))
+		return PTR_ERR(regs);
+	for (unsigned int i = 0; i < cmd->num_extra_regs; i++) {
+		u32 offset = regs[i].offset;
+		u32 value = regs[i].value;
+
+		if (!g2d_coefficient_valid(offset, value)) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (offset == G2D_HDR_ENABLE)
+			enabled = value;
+		if (offset >= 0x3000) {
+			unsigned int relative = offset - 0x3000;
+			unsigned int slot = relative / G2D_HDR_SLOT_SIZE;
+
+			__set_bit(relative / 4, written);
+			if (relative % G2D_HDR_SLOT_SIZE == G2D_HDR_SLOT_CTL - 0x3000)
+				stages[slot] = value;
+		}
+		g2d_emit(g2d, offset, value);
+	}
+
+	if (!enabled && req->hdr_slots) {
+		ret = -EINVAL;
+		goto out;
+	}
+	for (unsigned int i = 0; i < G2D_HDR_SLOTS; i++) {
+		unsigned int base = i * G2D_HDR_SLOT_SIZE / 4;
+
+		if (enabled && !g2d_hdr_slot_complete(written, base, stages[i])) {
+			ret = -EINVAL;
+			break;
+		}
+	}
+out:
+	kfree(regs);
+	return ret;
 }
 
 static irqreturn_t g2d_irq(int irq, void *data)
@@ -456,8 +607,9 @@ static int g2d_process(struct g2d_context *ctx, struct g2d_request *req,
 	    task->num_source > G2D_MAX_IMAGES || task->priority > G2D_MAX_PRIORITY ||
 	    task->num_release_fences > G2D_MAX_RELEASE_FENCES)
 		return -EINVAL;
-	if (task->commands.num_extra_regs ||
-	    task->flags & ~(G2D_FLAG_NONBLOCK | G2D_FLAG_DITHER))
+	if (task->commands.num_extra_regs > G2D_MAX_EXTRA)
+		return -E2BIG;
+	if (task->flags & ~(G2D_FLAG_NONBLOCK | G2D_FLAG_DITHER))
 		return -EOPNOTSUPP;
 
 	ret = mutex_lock_interruptible(&g2d->lock);
@@ -469,15 +621,31 @@ static int g2d_process(struct g2d_context *ctx, struct g2d_request *req,
 	}
 	mask = BIT(task->num_source) - 1;
 	g2d->count = 0;
+	req->deadline = jiffies + G2D_JOB_TIMEOUT;
 	g2d_emit(g2d, G2D_RESET, G2D_CLEAR_SFR);
 	g2d_emit(g2d, G2D_LAYER_UPDATE, mask);
+	g2d_emit(g2d, G2D_HDR_ENABLE, 0);
+	for (unsigned int i = 0; i < G2D_HDR_SLOTS; i++)
+		g2d_emit(g2d, G2D_HDR_SLOT_CTL + i * G2D_HDR_SLOT_SIZE, 0);
 
 	for (unsigned int i = 0; i <= task->num_source; i++) {
 		ret = g2d_prepare_layer(g2d, req, i, target);
 		if (ret)
 			goto unmap;
 	}
-	g2d_emit(g2d, G2D_SPLIT_TILE, BIT(16) | (target[0] >> 5));
+	ret = g2d_prepare_coefficients(g2d, req);
+	if (ret)
+		goto unmap;
+
+	if (req->rotated_pixels > req->normal_pixels) {
+		g2d_emit(g2d, G2D_TILE_ORDER, BIT(0) | (req->target_yuv420 ? BIT(4) : 0));
+		if (target[1] > target[0])
+			g2d_emit(g2d, G2D_SPLIT_TILE, target[1] >> 5);
+		else
+			g2d_emit(g2d, G2D_SPLIT_TILE, BIT(16) | (target[0] >> 5));
+	} else {
+		g2d_emit(g2d, G2D_SPLIT_TILE, BIT(16) | (target[0] >> 5));
+	}
 	while (g2d->count % 8)
 		g2d_emit(g2d, G2D_LAYER_UPDATE, mask);
 
@@ -570,6 +738,7 @@ static int g2d_read_compat_task(struct g2d_request *req, void __user *arg)
 	task->num_release_fences = compat.num_release_fences;
 	task->release_fences = compat_ptr(compat.release_fences);
 	task->commands.target = compat_ptr(compat.target_regs);
+	task->commands.extra = compat_ptr(compat.extra_regs);
 	task->commands.num_extra_regs = compat.num_extra_regs;
 	g2d_copy_compat_layer(&task->target, &compat.target);
 	sources = compat_ptr(compat.source);
