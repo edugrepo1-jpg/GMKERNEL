@@ -54,6 +54,12 @@ jobs:
       - name: Test the Android module packager
         run: python3 -m unittest discover -s scripts/sleepyhead/tests
 
+      - name: Stage the pinned Qualcomm QCA6390 firmware
+        run: |
+          bash scripts/sleepyhead/stage-r8s-wifi.sh "$RUNNER_TEMP/r8s-wifi"
+          (cd "$RUNNER_TEMP/r8s-wifi" && sha256sum -c SHA256SUMS)
+          cp -a "$RUNNER_TEMP/r8s-wifi/vendor/firmware/ath11k" firmware/
+
       - name: Resolve and validate the Android kernel configuration
         shell: bash
         run: |
@@ -68,8 +74,11 @@ jobs:
           fi
           # Android uses an external boot ramdisk. The CI artifact has no userspace.
           scripts/config --file "$build_dir/.config" --set-str INITRAMFS_SOURCE ""
+          firmware='valhall-1691526.wa ath11k/QCA6390/hw2.0/amss.bin ath11k/QCA6390/hw2.0/board-2.bin ath11k/QCA6390/hw2.0/m3.bin'
+          scripts/config --file "$build_dir/.config" --set-str EXTRA_FIRMWARE "$firmware"
           make O="$build_dir" olddefconfig
           grep -Fx 'CONFIG_INITRAMFS_SOURCE=""' "$build_dir/.config"
+          grep -Fx "CONFIG_EXTRA_FIRMWARE=\"$firmware\"" "$build_dir/.config"
           for setting in CONFIG_ANDROID_BINDERFS=y CONFIG_SECURITY_SELINUX=y CONFIG_EROFS_FS=y \
                          CONFIG_F2FS_FS=y CONFIG_UNICODE=y CONFIG_SCSI_UFS_EXYNOS=y \
                          CONFIG_CPUSETS_V1=y CONFIG_MEMCG_V1=y CONFIG_OVERLAY_FS=y; do
@@ -77,7 +86,7 @@ jobs:
           done
           while IFS= read -r setting; do
             case "$setting" in
-              CONFIG_INITRAMFS_SOURCE=*|CONFIG_INITRAMFS_ROOT_UID=*|CONFIG_INITRAMFS_ROOT_GID=*)
+              CONFIG_INITRAMFS_SOURCE=*|CONFIG_INITRAMFS_ROOT_UID=*|CONFIG_INITRAMFS_ROOT_GID=*|CONFIG_EXTRA_FIRMWARE=*)
                 continue
                 ;;
               CONFIG_LOCALVERSION=*|'# CONFIG_FRAMEBUFFER_CONSOLE is not set')
@@ -157,12 +166,20 @@ jobs:
             done
             fdtget "$board" /soc@0/usi@108d00c0/i2c@108d0000/touchscreen@20 samsung,legacy-input
             test "$(fdtget -t s "$board" /soc@0/video-codec@186d0000 firmware-name)" = mfc_fw.bin
+            test "$(fdtget -t s "$board" /cpif compatible)" = samsung,exynos-cp
+            test "$(fdtget -t u "$board" /cpif cpboot_spi_bus_num)" = 16
+            test "$(fdtget -t u "$board" /cpif pktproc_use_hw_iocc)" = 0
+            test "$(fdtget -t u "$board" /cpif pktproc_desc_num_ratio_percent)" = 50
+            test "$(fdtget -t x "$board" /cp_shmem/regions/pktproc region,size)" = 2000000
             fdtget -t x "$board" /ea8079_ddi dynamic_freq
           fi
           install -m 644 "$manifest" "$artifact/devices.json"
+          install -m 644 "$RUNNER_TEMP/r8s-wifi/linux-firmware-commit" "$artifact/"
+          cp -a "$RUNNER_TEMP/r8s-wifi/licenses" "$artifact/licenses"
           printf '%s\n' "$GITHUB_SHA" > "$artifact/source-commit"
           cd "$artifact"
-          sha256sum Image kernel.config *.dtb devices.json source-commit > SHA256SUMS
+          sha256sum Image kernel.config *.dtb devices.json source-commit \
+            linux-firmware-commit licenses/* > SHA256SUMS
 
       - name: Upload compilation evidence
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -24,11 +24,6 @@
 	#size-cells = <2>;
 
 	aliases {
-		/*
-		 * Fixed SPI bus numbers: the modem's CP boot SPI is spi0.0 for
-		 * s5123-modem (spidev), whatever else gets an SPI controller.
-		 */
-		spi0 = &spi_16;
 		spi1 = &spi_14;
 		/*
 		 * Fixed I2C bus numbers, as they came up in address order before
@@ -724,28 +719,6 @@
 };
 
 /* the PDM mics: line 0 (gpv0-0 clock, gpv0-3 data) and line 1 (gpv0-1, gpv0-4) */
-&usi_spi16 {
-	status = "okay";
-};
-
-/*
- * The S5123 modem's boot SPI: its ROM takes the CP bootloader here, TX only,
- * at about stock's 2.15 MHz. SCK is the IP clock / 4, and the USI16 divider
- * can't get there from the 400 MHz PERIC1 IP clock: 2.17 MHz lands on
- * OSCCLK / 3, which the clock framework picks when the first transfer sets
- * the rate (with the clock running; switching the mux while it is gated
- * left the bus without a clock and the boot hard-locked in the SPI probe).
- */
-&spi_16 {
-	status = "okay";
-
-	cpboot@0 {
-		compatible = "samsung,s5123-boot-spi";
-		reg = <0>;
-		spi-max-frequency = <2166667>;
-	};
-};
-
 /*
  * The BCM4775 B1 sensor hub + GNSS (stock "ssp,BCM4773"), on USI14's SPI like
  * the S10e's B0 on its spi17: same driver, its own RAM patch. SPI mode 3 at
@@ -1196,5 +1169,20 @@
 	ssp {
 		compatible = "samsung,exynos-ssp";
 		power-domains = <&pd_ssp>;
+	};
+};
+
+#include "exynos990-s5123-cpif.dtsi"
+
+&cpif {
+	/* SM-G780F stock descriptor ratio; cache maintenance is required. */
+	pktproc_desc_num_ratio_percent = <50>;
+};
+
+&cp_shmem {
+	regions {
+		pktproc {
+			region,size = <0x02000000>;
+		};
 	};
 };
