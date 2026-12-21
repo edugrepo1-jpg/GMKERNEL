@@ -9,6 +9,7 @@
 
 typedef uint16_t u16;
 typedef uint32_t u32;
+typedef uint16_t __u16;
 typedef uint32_t __u32;
 typedef int32_t __s32;
 

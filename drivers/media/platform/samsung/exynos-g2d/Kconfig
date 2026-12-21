@@ -5,4 +5,5 @@ config VIDEO_EXYNOS990_G2D
 	select DMA_SHARED_BUFFER
 	select SYNC_FILE
 	help
-	  Enable the non-protected Samsung Android G2D DMA-BUF interface\n\t  for linear RGB/YUV, AFBC, SBWC and HDR composition.
+	  Enable the non-protected Samsung Android G2D DMA-BUF interface
+	  for linear RGB/YUV, AFBC, SBWC and HDR composition.
