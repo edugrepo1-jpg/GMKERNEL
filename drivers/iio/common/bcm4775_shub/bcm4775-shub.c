@@ -61,6 +61,8 @@
 /* SSI command bytes: full duplex, 2-byte length, flow control */
 #define SSI_TX			0x58
 #define SSI_RX			0x50
+#define SSI_BBD_RX		0x70
+#define SSI_BBD_PROBE_READ	254
 #define SSI_BUF_LEN		4096
 #define SSI_MAX_READ		2045
 
@@ -68,6 +70,7 @@
 #define TL_ACK			BIT(0)
 #define TL_RELIABLE		BIT(1)
 #define TL_RELIABLE_ACK		BIT(2)
+#define TL_RELIABLE_NACK	BIT(3)
 #define TL_GARBAGE		BIT(5)
 #define TL_SIZE_EXT		BIT(6)
 #define TL_EXTENDED		BIT(7)
@@ -406,6 +409,9 @@ struct shub_bbd {
 	u8 frame[2 * (TL_RX_FRAME_LEN + 2)];
 	unsigned int frame_len;
 	unsigned int generation;
+	u16 last_reliable_len;
+	u8 last_reliable_seq, last_reliable_crc;
+	bool have_reliable;
 	bool sensor_frame;
 	bool opened;
 	bool suspended;
@@ -427,7 +433,7 @@ static int shub_xfer(struct shub *h, unsigned int len)
 		.tx_buf = h->txbuf,
 		.rx_buf = h->rxbuf,
 		.len = len,
-		.speed_hz = spi_hz,
+		.speed_hz = h->bbd ? h->spi->max_speed_hz : spi_hz,
 		.bits_per_word = 8,
 	};
 
@@ -519,19 +525,22 @@ static int shub_ssi_write(struct shub *h, const u8 *data, unsigned int m)
 /* bcm_ssi_rx: returns bytes received, 0 if the chip had nothing */
 static int shub_ssi_read(struct shub *h)
 {
+	u8 cmd = h->bbd ? SSI_BBD_RX : SSI_RX;
 	unsigned int n;
 	int ret;
 
 	memset(h->txbuf, 0, 3);
-	h->txbuf[0] = SSI_RX;
+	h->txbuf[0] = cmd;
 	ret = shub_xfer(h, 3);
 	if (ret)
 		return ret;
 	n = min_t(unsigned int, get_unaligned_le16(h->rxbuf + 1), SSI_MAX_READ);
+	if (!n && h->bbd)
+		n = SSI_BBD_PROBE_READ;
 	if (!n)
 		return 0;
 	memset(h->txbuf, 0, n + 3);
-	h->txbuf[0] = SSI_RX;
+	h->txbuf[0] = cmd;
 	ret = shub_xfer(h, n + 3);
 	if (ret)
 		return ret;
@@ -712,12 +721,23 @@ static bool tl_next_rpc(const u8 **payload, unsigned int *remaining,
 }
 
 static bool shub_bbd_sensor_frame(struct shub *h, const u8 *payload,
-				  unsigned int remaining, u16 flags)
+				  unsigned int remaining, u16 flags, u8 seq, u8 crc)
 {
+	struct shub_bbd *bbd = h->bbd;
 	const u8 *data;
+	unsigned int frame_len = remaining;
 	unsigned int id, size;
 	bool sensor = false, other = false;
 
+	if (flags & TL_RELIABLE) {
+		if (bbd->have_reliable && bbd->last_reliable_seq == seq &&
+		    bbd->last_reliable_crc == crc && bbd->last_reliable_len == frame_len)
+			return false;
+		bbd->have_reliable = true;
+		bbd->last_reliable_seq = seq;
+		bbd->last_reliable_crc = crc;
+		bbd->last_reliable_len = frame_len;
+	}
 	while (remaining && tl_next_rpc(&payload, &remaining, &id, &data, &size)) {
 		if (id == RPC_SSP_RX && size > 2 && get_unaligned_le16(data) == size - 2) {
 			ssp_feed(h, data + 2, size - 2);
@@ -728,7 +748,7 @@ static bool shub_bbd_sensor_frame(struct shub *h, const u8 *payload,
 	}
 	/* The lhd process still owns the TL reliability and GNSS messages. */
 	return sensor && !other && !remaining &&
-	       !(flags & (TL_ACK | TL_RELIABLE | TL_RELIABLE_ACK));
+	       !(flags & (TL_ACK | TL_RELIABLE | TL_RELIABLE_ACK | TL_RELIABLE_NACK));
 }
 
 static void tl_packet(struct shub *h, const u8 *b, unsigned int len)
@@ -765,8 +785,11 @@ static void tl_packet(struct shub *h, const u8 *b, unsigned int len)
 	}
 	dev_dbg(&h->spi->dev, "TL packet flags %#x, %u bytes\n", flags, n);
 	if (h->bbd) {
-		if (!(flags & TL_INTERNAL) && h->ready)
-			h->bbd->sensor_frame = shub_bbd_sensor_frame(h, b + i, n, flags);
+		if (flags & TL_INTERNAL)
+			h->bbd->have_reliable = false;
+		else if (h->ready)
+			h->bbd->sensor_frame = shub_bbd_sensor_frame(h, b + i, n, flags, det[1],
+								    b[len - 1]);
 		return;
 	}
 	if (flags & TL_INTERNAL) {
@@ -2654,6 +2677,7 @@ static void shub_bbd_stop_ssp(struct shub_bbd *bbd)
 	bbd->generation++;
 	bbd->frame_len = 0;
 	bbd->sensor_frame = false;
+	bbd->have_reliable = false;
 	h->in_frame = false;
 	h->esc = false;
 	list_for_each_entry(msg, &h->pending, list) {
