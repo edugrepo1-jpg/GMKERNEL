@@ -1428,5 +1428,6 @@ config TOUCHSCREEN_HIMAX_HX83112B
 	  module will be called himax_hx83112b.
 
 source "drivers/input/touchscreen/sec_ts_y79a/Kconfig"
+source "drivers/input/touchscreen/stm/fts5cu56a/Kconfig"
 
 endif

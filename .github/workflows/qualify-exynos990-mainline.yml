@@ -170,6 +170,7 @@ jobs:
               drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \
               drivers/tty/serial/{samsung_tty,samsung_bt}.o \
               drivers/base/samsung-sec-class.o drivers/input/touchscreen/zinitix-zt7650.o \
+              drivers/input/touchscreen/stm/fts5cu56a/{fts_ts,fts_fwu,sec_cmd,sec_tclm_v2}.o \
               drivers/iio/industrialio-buffer.o drivers/iio/buffer/kfifo_buf.o \
               drivers/iio/common/bcm4775_shub/bcm4775-shub.o)
           elif [[ "$BUILD_R8S_MODULES" == "true" ]]; then
@@ -266,6 +267,13 @@ jobs:
               fdtget -t x "$board" "$node" reg
             done
             fdtget "$board" /soc@0/usi@108d00c0/i2c@108d0000/touchscreen@20 samsung,legacy-input
+            stm_ts=/soc@0/usi@108d00c0/i2c@108d0000/touchscreen@49
+            test "$(fdtget -t s "$board" "$stm_ts" compatible)" = stm,fts_touch
+            test "$(fdtget -t x "$board" "$stm_ts" reg)" = 49
+            test "$(fdtget -t u "$board" "$stm_ts" stm,bringup)" = 1
+            test "$(fdtget -t u "$board" "$stm_ts" stm,max_coords)" = '4095 4095'
+            fdtget -t x "$board" "$stm_ts" avdd-supply >/dev/null
+            fdtget -t x "$board" "$stm_ts" stm,irq_gpio >/dev/null
             test "$(fdtget -t s "$board" /soc@0/video-codec@186d0000 firmware-name)" = mfc_fw.bin
             test "$(fdtget -t s "$board" /cpif compatible)" = samsung,exynos-cp
             test "$(fdtget -t u "$board" /cpif cpboot_spi_bus_num)" = 16

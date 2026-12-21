@@ -777,7 +777,38 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
-	/* some r8s units carry an STM FTS5CU56A at 0x49 instead */
+	/*
+	 * Some r8s units carry an STM FTS5CU56A at 0x49 instead of the
+	 * Zinitix ZT7650. Both nodes stay enabled: whichever chip is absent
+	 * fails its probe and gives the shared tsp_vdd and gpa1-0 back.
+	 * bringup = 1 skips fts_fw_update_on_probe(), because the vendor
+	 * firmware blob (tsp_stm/fts5cu56a_r8.bin) is not part of the 7.x
+	 * initramfs yet; the IC keeps its stock firmware.
+	 */
+	touchscreen@49 {
+		compatible = "stm,fts_touch";
+		reg = <0x49>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "on_state", "off_state";
+		pinctrl-0 = <&tsp_int>;
+		pinctrl-1 = <&tsp_int>;
+		avdd-supply = <&tsp_vdd>;
+		stm,irq_gpio = <&gpa1 0 0>;
+		stm,max_coords = <4095 4095>;
+		stm,firmware_name = "tsp_stm/fts5cu56a_r8.bin";
+		stm,tclm_level = <2>;
+		stm,afe_base = <0x5>;
+		stm,bringup = <1>;
+		stm,support_fod;
+		stm,enable_settings_aot;
+		support_ear_detect;
+		support_mis_calibration_test;
+		support_dex_mode;
+		support_open_short_test;
+		support_sram_test;
+	};
+
 	touchscreen@20 {
 		compatible = "zinitix,zt7650";
 		reg = <0x20>;

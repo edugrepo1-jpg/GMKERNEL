@@ -1,0 +1,14 @@
+#
+# STMicroelectronics TOUCH driver configuration
+#
+
+config TOUCHSCREEN_STM_FTS5CU56A
+	bool "STMicroelectronics FTS5CU56A touchscreen (Exynos 990 r8s, 4.19 driver)"
+	depends on I2C && ARCH_EXYNOS
+	depends on !TOUCHSCREEN_SEC_TS_Y79A
+	help
+	  Say Y here to enable the STMicroelectronics FTS5CU56A (FingerTipS)
+	  touchscreen driver used on some Galaxy S20 FE (r8s) units. It carries
+	  its own copies of the Samsung sec_cmd and TCLM v2 helpers, so it is
+	  mutually exclusive with the SEC_TS Y79A driver.
+	  If unsure, say N.
