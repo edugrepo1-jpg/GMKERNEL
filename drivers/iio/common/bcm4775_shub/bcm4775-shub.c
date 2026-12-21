@@ -102,6 +102,9 @@
 #define SSP_SENSOR_ADD		0xa1
 #define SSP_SENSOR_REMOVE	0xa2
 #define SSP_SENSOR_DELAY	0xa4
+#define SSP_LIBRARY_ADD		0xb1
+#define SSP_LIBRARY_REMOVE	0xb2
+#define SSP_LIBRARY_NOTIFY	0xb4
 #define SSP_BATCH_FLUSH		0xdd
 #define SSP_TIMESTAMP		0xa7
 #define SSP_SCANNING		0xf4
@@ -112,6 +115,7 @@
 #define HUB_META		0x05
 #define HUB_INIT_DONE		0x0a
 #define HUB_BIGDATA		0x0b
+#define HUB_SCONTEXT		0x0c
 #define HUB_TIME_SYNC		0x06
 #define HUB_BYPASS_DATA		0x37
 #define HUB_VDIS_DATA		0x38
@@ -124,6 +128,8 @@
 #define SENSOR_TYPES		52
 
 #define SSP_META_STREAM		SENSOR_TYPES
+#define SSP_CONTEXT_STREAM	(SENSOR_TYPES + 1)
+#define SSP_CONTEXT_BYTES	72
 
 #define SHUB_IDLE_OFF_MS	5000
 #define SHUB_FIRST_SAMPLE_MS	500
@@ -379,11 +385,12 @@ struct shub_bbd {
 	struct miscdevice control;
 	struct miscdevice sensor;
 	struct miscdevice batch;
+	struct miscdevice context;
 	struct class *sec_class;
 	struct class *sensors_class;
 	struct device *sensorhub_dev, *gps_dev;
 	struct device *sensors_dev;
-	struct iio_dev *streams[SENSOR_TYPES + 1];
+	struct iio_dev *streams[SSP_CONTEXT_STREAM + 1];
 	struct rw_semaphore ops;
 	atomic64_t stream_mask;
 	u64 step_count;
@@ -999,6 +1006,21 @@ static const struct shub_android_layout shub_android_layouts[] = {
 	[SSP_META_STREAM] = { "meta_event", 0, 8 },
 };
 
+static void shub_android_context_event(struct shub *h, const u8 *frame)
+{
+	struct iio_dev *indio = h->bbd->streams[SSP_CONTEXT_STREAM];
+	u16 start = get_unaligned_le16(frame + 4);
+	u16 end = get_unaligned_le16(frame + 6);
+
+	if (!indio || end < start || end - start >= 64)
+		return;
+	if (!iio_device_try_claim_buffer_mode(indio))
+		return;
+	iio_push_to_buffers(indio, frame);
+	iio_device_release_buffer_mode(indio);
+	__pm_wakeup_event(h->ws, 300);
+}
+
 static void shub_android_push(struct shub_bbd *bbd, u8 id, const u8 *wire, u64 ts)
 {
 	const struct shub_android_layout *layout = &shub_android_layouts[id];
@@ -1067,6 +1089,13 @@ static void ssp_frame(struct shub *h, const u8 *f, unsigned int len)
 			break;
 		case HUB_INIT_DONE:
 			dev_dbg(&h->spi->dev, "sensor init done\n");
+			break;
+		case HUB_SCONTEXT:
+			if (i + SSP_CONTEXT_BYTES > len)
+				return;
+			if (bbd)
+				shub_android_context_event(h, f + i);
+			i += SSP_CONTEXT_BYTES;
 			break;
 		case HUB_TIME_SYNC:
 			break;
@@ -2245,14 +2274,15 @@ static int shub_register_android_iio(struct shub *h)
 	unsigned int id;
 	int ret;
 
-	for (id = 0; id < ARRAY_SIZE(shub_android_layouts); id++) {
-		const struct shub_android_layout *layout = &shub_android_layouts[id];
-		unsigned int bytes = layout->report_bytes + sizeof(u64);
-		unsigned int repeat = bytes > 31 ? 2 : 1;
+	for (id = 0; id <= SSP_CONTEXT_STREAM; id++) {
+		bool context = id == SSP_CONTEXT_STREAM;
+		const struct shub_android_layout *layout = context ? NULL : &shub_android_layouts[id];
+		unsigned int bytes = context ? SSP_CONTEXT_BYTES : layout->report_bytes + sizeof(u64);
+		unsigned int repeat = context ? 4 : bytes > 31 ? 2 : 1;
 		struct shub_android_sensor *sensor;
 		struct iio_dev *indio;
 
-		if (!layout->name)
+		if (!context && !layout->name)
 			continue;
 		if (WARN_ON(bytes % repeat || bytes / repeat > U8_MAX / 8))
 			return -EINVAL;
@@ -2269,7 +2299,7 @@ static int shub_register_android_iio(struct shub *h)
 				       .storagebits = bytes * 8 / repeat, .repeat = repeat,
 				       .endianness = IIO_LE },
 		};
-		indio->name = layout->name;
+		indio->name = context ? "scontext_iio" : layout->name;
 		indio->channels = &sensor->channel;
 		indio->num_channels = 1;
 		indio->info = &shub_android_iio_info;
@@ -3371,6 +3401,78 @@ static const struct file_operations shub_bbd_batch_fops = {
 	.compat_ioctl = compat_ptr_ioctl,
 };
 
+static int shub_bbd_context_open(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, context);
+	int ret = 0;
+
+	if (!(file->f_mode & FMODE_WRITE))
+		return -EACCES;
+	mutex_lock(&bbd->lock);
+	if (bbd->hub)
+		kref_get(&bbd->ref);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&bbd->lock);
+	return ret ?: nonseekable_open(inode, file);
+}
+
+static int shub_bbd_context_release(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, context);
+
+	shub_bbd_put(bbd);
+	return 0;
+}
+
+static ssize_t shub_bbd_context_write(struct file *file, const char __user *buf,
+				      size_t count, loff_t *pos)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, context);
+	struct shub *h;
+	u8 *cmd;
+	int ret;
+
+	if (count < 3 || count > TL_MAX_PACKET - 1)
+		return -EINVAL;
+	cmd = memdup_user(buf, count);
+	if (IS_ERR(cmd))
+		return PTR_ERR(cmd);
+	down_read(&bbd->ops);
+	h = READ_ONCE(bbd->hub);
+	if (!h) {
+		ret = -ENODEV;
+	} else if (cmd[0] == SSP_LIBRARY_ADD || cmd[0] == SSP_LIBRARY_REMOVE) {
+		ret = ssp_write(h, cmd[0], cmd + 1, count - 1);
+	} else if (cmd[0] == SSP_LIBRARY_NOTIFY && count == 3) {
+		switch (cmd[2]) {
+		case 0xd1:
+			ret = ssp_write(h, 0x97, NULL, 0);
+			break;
+		case 0xd2:
+			ret = ssp_write(h, 0x98, NULL, 0);
+			break;
+		case 0xd3: case 0xd4:
+			ret = ssp_write(h, cmd[2], NULL, 0);
+			break;
+		default:
+			ret = -EOPNOTSUPP;
+		}
+	} else {
+		ret = -EOPNOTSUPP;
+	}
+	up_read(&bbd->ops);
+	kfree(cmd);
+	return ret ? ret : (ssize_t)count;
+}
+
+static const struct file_operations shub_bbd_context_fops = {
+	.owner = THIS_MODULE,
+	.open = shub_bbd_context_open,
+	.release = shub_bbd_context_release,
+	.write = shub_bbd_context_write,
+};
+
 static void shub_bbd_exit(struct shub *h)
 {
 	struct shub_bbd *bbd = h->bbd;
@@ -3387,6 +3489,7 @@ static void shub_bbd_exit(struct shub *h)
 	misc_deregister(&bbd->control);
 	misc_deregister(&bbd->sensor);
 	misc_deregister(&bbd->batch);
+	misc_deregister(&bbd->context);
 	device_unregister(bbd->sensors_dev);
 	class_destroy(bbd->sensors_class);
 	device_unregister(bbd->gps_dev);
@@ -3452,6 +3555,10 @@ static int shub_bbd_init(struct shub *h)
 		.minor = MISC_DYNAMIC_MINOR, .name = "batch_io", .parent = dev,
 		.fops = &shub_bbd_batch_fops, .mode = 0600,
 	};
+	bbd->context = (struct miscdevice) {
+		.minor = MISC_DYNAMIC_MINOR, .name = "ssp_sensorhub", .parent = dev,
+		.fops = &shub_bbd_context_fops, .mode = 0600,
+	};
 	h->bbd = bbd;
 	ret = shub_register_android_iio(h);
 	if (ret)
@@ -3507,11 +3614,16 @@ static int shub_bbd_init(struct shub *h)
 	ret = misc_register(&bbd->batch);
 	if (ret)
 		goto sensors_dev;
+	ret = misc_register(&bbd->context);
+	if (ret)
+		goto batch;
 	mutex_lock(&bbd->lock);
 	WRITE_ONCE(bbd->hub, h);
 	mutex_unlock(&bbd->lock);
 	return 0;
 
+batch:
+	misc_deregister(&bbd->batch);
 sensors_dev:
 	device_unregister(bbd->sensors_dev);
 sensors_class:
