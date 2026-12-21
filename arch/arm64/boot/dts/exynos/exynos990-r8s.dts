@@ -366,6 +366,18 @@
 				regulator-name = "vdd_wifi_0p95";
 			};
 
+			ldo8m: ldo8m {
+				regulator-name = "vddd-1p05-widesub";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
+			};
+
+			ldo17m: ldo17m {
+				regulator-name = "vddio-1p8-cam";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
 			/* the vibrator's 3.3 V (stock VDD_MOTOR_3P3) */
 			ldo27m: ldo27m {
 				regulator-name = "vdd-motor";

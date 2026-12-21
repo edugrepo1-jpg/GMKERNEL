@@ -19,6 +19,8 @@ properties:
     oneOf:
       - enum:
           - samsung,exynos5433-mfc        # Exynos5433
+          - samsung,exynos9820-mfc        # Exynos9820, MFC v13
+          - samsung,exynos990-mfc         # Exynos990, MFC v14
           - samsung,mfc-v5                # Exynos4
           - samsung,mfc-v6                # Exynos5
           - samsung,mfc-v7                # Exynos5420
@@ -61,6 +63,10 @@ properties:
     minItems: 1
     maxItems: 2
 
+  firmware-name:
+    description: Name of the platform-provided MFC v14 firmware.
+    maxItems: 1
+
 required:
   - compatible
   - reg
@@ -71,6 +77,21 @@ required:
 additionalProperties: false
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - samsung,exynos9820-mfc
+              - samsung,exynos990-mfc
+    then:
+      properties:
+        clocks:
+          maxItems: 1
+        clock-names:
+          const: mfc
+        iommu-names: false
+
   - if:
       properties:
         compatible:

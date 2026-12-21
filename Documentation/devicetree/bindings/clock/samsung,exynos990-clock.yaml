@@ -33,6 +33,7 @@ properties:
       - samsung,exynos990-cmu-peric1
       - samsung,exynos990-cmu-peric0
       - samsung,exynos990-cmu-hsi0
+      - samsung,exynos990-cmu-csis
       - samsung,exynos990-cmu-mfc0
       - samsung,exynos990-cmu-peris
       - samsung,exynos990-cmu-top
@@ -72,6 +73,25 @@ allOf:
           items:
             - description: External reference clock (26 MHz)
             - description: MFC0 functional clock (from CMU_TOP)
+            - description: WFD clock (from CMU_TOP)
+        clock-names:
+          items:
+            - const: oscclk
+            - const: bus
+            - const: wfd
+      required:
+        - power-domains
+
+  - if:
+      properties:
+        compatible:
+          const: samsung,exynos990-cmu-csis
+    then:
+      properties:
+        clocks:
+          items:
+            - description: External reference clock (26 MHz)
+            - description: CSIS bus clock (from CMU_TOP)
         clock-names:
           items:
             - const: oscclk
