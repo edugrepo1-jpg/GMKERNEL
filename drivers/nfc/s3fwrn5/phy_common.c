@@ -25,43 +25,43 @@ void s3fwrn5_phy_set_wake(void *phy_id, bool wake)
 }
 EXPORT_SYMBOL(s3fwrn5_phy_set_wake);
 
-static void s3fwrn5_phy_pvdd(struct phy_common *phy, bool on)
+static int s3fwrn5_phy_pvdd(struct phy_common *phy, bool on)
 {
 	int ret;
 
-	if (!phy->pvdd || phy->pvdd_on == on)
-		return;
+	if (!phy->pvdd || phy->pvdd_on == on || (!on && phy->keep_pvdd_on))
+		return 0;
 
 	ret = on ? regulator_enable(phy->pvdd) : regulator_disable(phy->pvdd);
 	if (ret) {
 		pr_err("s3fwrn5: PVDD %s failed: %d\n", on ? "on" : "off", ret);
-		return;
+		return ret;
 	}
 	phy->pvdd_on = on;
 	if (on)
 		msleep(S3FWRN5_PVDD_WAIT_TIME);
+	return 0;
 }
 
-bool s3fwrn5_phy_power_ctrl(struct phy_common *phy, enum s3fwrn5_mode mode)
+int s3fwrn5_phy_power_ctrl(struct phy_common *phy, enum s3fwrn5_mode mode)
 {
 	unsigned int wait = phy->en_wait_ms ?: S3FWRN5_EN_WAIT_TIME;
+	int ret;
 
 	if (phy->mode == mode)
-		return false;
-
-	phy->mode = mode;
+		return mode == S3FWRN5_MODE_COLD ? s3fwrn5_phy_pvdd(phy, false) : 0;
 
 	gpiod_set_value(phy->gpio_en, 1);
 	gpiod_set_value(phy->gpio_fw_wake, 0);
+	phy->mode = S3FWRN5_MODE_COLD;
 
-	if (mode == S3FWRN5_MODE_COLD) {
-		/* held in power-down: the supply can go */
-		s3fwrn5_phy_pvdd(phy, false);
-		return true;
-	}
+	if (mode == S3FWRN5_MODE_COLD)
+		return s3fwrn5_phy_pvdd(phy, false);
 
 	/* the supply first, the chip still held in power-down */
-	s3fwrn5_phy_pvdd(phy, true);
+	ret = s3fwrn5_phy_pvdd(phy, true);
+	if (ret)
+		return ret;
 
 	if (mode == S3FWRN5_MODE_FW)
 		gpiod_set_value(phy->gpio_fw_wake, 1);
@@ -70,7 +70,8 @@ bool s3fwrn5_phy_power_ctrl(struct phy_common *phy, enum s3fwrn5_mode mode)
 	gpiod_set_value(phy->gpio_en, 0);
 	msleep(wait);
 
-	return true;
+	phy->mode = mode;
+	return 0;
 }
 EXPORT_SYMBOL(s3fwrn5_phy_power_ctrl);
 

@@ -829,6 +829,7 @@
 		clk-req-gpios = <&gpa2 6 GPIO_ACTIVE_HIGH>;
 		clocks = <&pmu_system_controller 0>;
 		pvdd-supply = <&ldo22m>;
+		samsung,userspace-nci;
 		pinctrl-names = "default";
 		pinctrl-0 = <&nfc_irq &nfc_clk_req &nfc_pd &nfc_firm>;
 	};

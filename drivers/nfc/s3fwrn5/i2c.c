@@ -11,15 +11,18 @@
 #include <linux/gpio/consumer.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/property.h>
 
 #include <net/nfc/nfc.h>
 
 #include "phy_common.h"
+#include "sec_nfc.h"
 
 struct s3fwrn5_i2c_phy {
 	struct phy_common common;
 	struct i2c_client *i2c_dev;
 	struct clk *clk;
+	struct sec_nfc *sec_nfc;
 
 	/*
 	 * Optional hardware clock-request handshake. When a CLK_REQ GPIO is
@@ -111,12 +114,10 @@ static void s3fwrn5_i2c_set_mode(void *phy_id, enum s3fwrn5_mode mode)
 
 	mutex_lock(&phy->common.mutex);
 
-	if (s3fwrn5_phy_power_ctrl(&phy->common, mode) == false)
-		goto out;
-
-	phy->irq_skip = true;
-
-out:
+	if (phy->common.mode != mode) {
+		s3fwrn5_phy_power_ctrl(&phy->common, mode);
+		phy->irq_skip = true;
+	}
 	mutex_unlock(&phy->common.mutex);
 }
 
@@ -325,6 +326,21 @@ static int s3fwrn5_i2c_probe(struct i2c_client *client)
 	if (variant == S3FWRN5_VARIANT_S3NRN4V)
 		phy->common.en_wait_ms = S3NRN4V_EN_WAIT_TIME;
 
+	if (device_property_read_bool(&client->dev, "samsung,userspace-nci")) {
+		if (variant != S3FWRN5_VARIANT_S3NRN4V)
+			return -EINVAL;
+		if (phy->common.pvdd) {
+			/* Stock keeps PVDD on for the bus shared with the rear light sensor. */
+			ret = regulator_enable(phy->common.pvdd);
+			if (ret)
+				return dev_err_probe(&client->dev, ret, "failed to enable PVDD\n");
+			phy->common.pvdd_on = true;
+			phy->common.keep_pvdd_on = true;
+		}
+		phy->sec_nfc = sec_nfc_register(client, &phy->common);
+		return PTR_ERR_OR_ZERO(phy->sec_nfc);
+	}
+
 	ret = s3fwrn5_probe(&phy->common.ndev, phy, &phy->i2c_dev->dev,
 			    &i2c_phy_ops, variant);
 	if (ret < 0)
@@ -347,8 +363,22 @@ static void s3fwrn5_i2c_remove(struct i2c_client *client)
 {
 	struct s3fwrn5_i2c_phy *phy = i2c_get_clientdata(client);
 
+	if (phy->sec_nfc) {
+		sec_nfc_unregister(phy->sec_nfc);
+		return;
+	}
+	devm_free_irq(&client->dev, client->irq, phy);
 	s3fwrn5_remove(phy->common.ndev);
 }
+
+static int s3fwrn5_i2c_suspend(struct device *dev)
+{
+	struct s3fwrn5_i2c_phy *phy = dev_get_drvdata(dev);
+
+	return phy->sec_nfc ? sec_nfc_suspend(phy->sec_nfc) : 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(s3fwrn5_i2c_pm, s3fwrn5_i2c_suspend, NULL);
 
 static const struct i2c_device_id s3fwrn5_i2c_id_table[] = {
 	{ .name = "s3fwrn5_i2c", .driver_data = S3FWRN5_VARIANT_FWDL },
@@ -370,6 +400,7 @@ static struct i2c_driver s3fwrn5_i2c_driver = {
 	.driver = {
 		.name = "s3fwrn5_i2c",
 		.of_match_table = of_s3fwrn5_i2c_match,
+		.pm = pm_sleep_ptr(&s3fwrn5_i2c_pm),
 	},
 	.probe = s3fwrn5_i2c_probe,
 	.remove = s3fwrn5_i2c_remove,
