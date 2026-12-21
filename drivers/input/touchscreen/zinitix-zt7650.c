@@ -21,6 +21,7 @@
 #include <linux/module.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/samsung-sec-class.h>
 
 #define ZT_SWRESET_CMD			0x0000
 #define ZT_CLEAR_INT_STATUS_CMD		0x0003
@@ -395,7 +396,6 @@ static void zt7650_remove_sec_tsp(void *data)
 
 	sysfs_remove_link(&zt->sec_tsp->kobj, "input");
 	device_unregister(zt->sec_tsp);
-	class_destroy(zt->sec_class);
 	device_remove_file(&zt->input->dev, &dev_attr_enabled);
 }
 
@@ -408,7 +408,7 @@ static int zt7650_register_sec_tsp(struct zt7650 *zt)
 	if (error)
 		return error;
 
-	zt->sec_class = class_create("sec");
+	zt->sec_class = devm_samsung_sec_class_get(parent);
 	if (IS_ERR(zt->sec_class)) {
 		error = PTR_ERR(zt->sec_class);
 		goto remove_attribute;
@@ -417,7 +417,7 @@ static int zt7650_register_sec_tsp(struct zt7650 *zt)
 	zt->sec_tsp = device_create(zt->sec_class, parent, 0, NULL, "tsp");
 	if (IS_ERR(zt->sec_tsp)) {
 		error = PTR_ERR(zt->sec_tsp);
-		goto destroy_class;
+		goto remove_attribute;
 	}
 
 	error = sysfs_create_link(&zt->sec_tsp->kobj, &zt->input->dev.kobj, "input");
@@ -428,8 +428,6 @@ static int zt7650_register_sec_tsp(struct zt7650 *zt)
 
 unregister_tsp:
 	device_unregister(zt->sec_tsp);
-destroy_class:
-	class_destroy(zt->sec_class);
 remove_attribute:
 	device_remove_file(&zt->input->dev, &dev_attr_enabled);
 	return error;

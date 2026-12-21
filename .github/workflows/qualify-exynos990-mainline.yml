@@ -64,6 +64,22 @@ jobs:
       - name: Test the Android module packager
         run: python3 -m unittest discover -s scripts/sleepyhead/tests
 
+      - name: Checkout the pinned SM-G780F sensor hub firmware source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: a9dc6ff0cf9b0f852ccd420ff5319737d4e0d8ab
+          path: r8s-stock-source
+          sparse-checkout-cone-mode: false
+          sparse-checkout: drivers/sensorhub/brcm/bbdpl/r_os/bbd_patch_file_r8.h
+          persist-credentials: false
+
+      - name: Prepare the built-in BCM4775 B1 firmware
+        run: |
+          test "$(git -C r8s-stock-source rev-parse HEAD)" = a9dc6ff0cf9b0f852ccd420ff5319737d4e0d8ab
+          python3 scripts/sleepyhead/extract-r8s-sensorhub-patch.py \
+            r8s-stock-source/drivers/sensorhub/brcm/bbdpl/r_os/bbd_patch_file_r8.h \
+            firmware/brcm/bcm4775b1-shub-r8s.patch
+
       - name: Stage the pinned Qualcomm QCA6390 firmware
         if: ${{ !inputs.r8s_checks_only }}
         run: |
@@ -85,7 +101,7 @@ jobs:
           fi
           # Android uses an external boot ramdisk. The CI artifact has no userspace.
           scripts/config --file "$build_dir/.config" --set-str INITRAMFS_SOURCE ""
-          firmware='valhall-1691526.wa ath11k/QCA6390/hw2.0/amss.bin ath11k/QCA6390/hw2.0/board-2.bin ath11k/QCA6390/hw2.0/m3.bin'
+          firmware='valhall-1691526.wa ath11k/QCA6390/hw2.0/amss.bin ath11k/QCA6390/hw2.0/board-2.bin ath11k/QCA6390/hw2.0/m3.bin brcm/bcm4775b1-shub-r8s.patch'
           scripts/config --file "$build_dir/.config" --set-str EXTRA_FIRMWARE "$firmware"
           make O="$build_dir" olddefconfig
           grep -Fx 'CONFIG_INITRAMFS_SOURCE=""' "$build_dir/.config"
@@ -148,6 +164,7 @@ jobs:
               drivers/media/platform/samsung/exynos-mscl/mscl.o \
               drivers/nfc/s3fwrn5/{i2c,sec_nfc,phy_common}.o \
               drivers/tty/serial/{samsung_tty,samsung_bt}.o \
+              drivers/base/samsung-sec-class.o drivers/input/touchscreen/zinitix-zt7650.o \
               drivers/iio/industrialio-buffer.o drivers/iio/buffer/kfifo_buf.o \
               drivers/iio/common/bcm4775_shub/bcm4775-shub.o)
           elif [[ "$BUILD_R8S_MODULES" == "true" ]]; then
@@ -274,16 +291,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Checkout the pinned SM-G780F sensor hub firmware source
-        if: ${{ !inputs.r8s_checks_only && (!inputs.r8s_boot_test || inputs.include_modules) }}
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: a9dc6ff0cf9b0f852ccd420ff5319737d4e0d8ab
-          path: r8s-stock-source
-          sparse-checkout-cone-mode: false
-          sparse-checkout: drivers/sensorhub/brcm/bbdpl/r_os/bbd_patch_file_r8.h
-          persist-credentials: false
-
       - name: Stage the r8s Android modules with their dependencies and firmware
         if: ${{ !inputs.r8s_checks_only && (!inputs.r8s_boot_test || inputs.include_modules) }}
         shell: bash
@@ -307,8 +314,7 @@ jobs:
           printf '%s\n' "$release" > "$modules/kernel.release"
           printf '%s\n' "$GITHUB_SHA" > "$modules/source-commit"
           install -m 644 "$build_dir/.config" "$modules/kernel.config"
-          python3 scripts/sleepyhead/extract-r8s-sensorhub-patch.py \
-            r8s-stock-source/drivers/sensorhub/brcm/bbdpl/r_os/bbd_patch_file_r8.h \
+          install -Dm644 firmware/brcm/bcm4775b1-shub-r8s.patch \
             "$modules/firmware/brcm/bcm4775b1-shub-r8s.patch"
           git -C r8s-stock-source rev-parse HEAD > "$modules/firmware-source-commit"
           (cd "$modules" && sha256sum kernel.release source-commit kernel.config \

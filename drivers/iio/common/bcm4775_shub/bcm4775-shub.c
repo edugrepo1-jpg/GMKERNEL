@@ -48,6 +48,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
+#include <linux/samsung-sec-class.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/timekeeping.h>
@@ -3518,7 +3519,6 @@ static void shub_bbd_exit(struct shub *h)
 	class_destroy(bbd->sensors_class);
 	device_unregister(bbd->gps_dev);
 	device_unregister(bbd->sensorhub_dev);
-	class_destroy(bbd->sec_class);
 	free_irq(h->irq, bbd);
 	cancel_delayed_work_sync(&bbd->receive);
 	cancel_work_sync(&bbd->init_ssp);
@@ -3592,14 +3592,14 @@ static int shub_bbd_init(struct shub *h)
 		ret = -ENOMEM;
 		goto free;
 	}
-	bbd->sec_class = class_create("sec");
+	bbd->sec_class = devm_samsung_sec_class_get(dev);
 	if (IS_ERR(bbd->sec_class)) {
 		ret = PTR_ERR(bbd->sec_class);
 		goto wakeup;
 	}
 	ret = request_irq(h->irq, shub_bbd_irq, IRQF_TRIGGER_RISING, "ttyBCM", bbd);
 	if (ret)
-		goto class;
+		goto wakeup;
 	ret = misc_register(&bbd->patch);
 	if (ret)
 		goto irq;
@@ -3667,8 +3667,6 @@ patch:
 irq:
 	free_irq(h->irq, bbd);
 	cancel_delayed_work_sync(&bbd->receive);
-class:
-	class_destroy(bbd->sec_class);
 wakeup:
 	wakeup_source_unregister(h->ws);
 free:

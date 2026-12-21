@@ -1405,6 +1405,7 @@ config TOUCHSCREEN_ZINITIX
 config TOUCHSCREEN_ZINITIX_ZT7650
 	tristate "Zinitix ZT7650 touchscreen support"
 	depends on I2C
+	select SAMSUNG_SEC_CLASS
 	help
 	  Say Y here if you have a touchscreen using the Zinitix ZT7650,
 	  as the Samsung Galaxy S20 FE has.

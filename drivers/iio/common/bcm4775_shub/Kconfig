@@ -3,6 +3,7 @@ config IIO_BCM4775_SHUB
 	tristate "Broadcom BCM4775 sensor hub (Samsung SSP)"
 	depends on SPI && OF
 	select FW_LOADER
+	select SAMSUNG_SEC_CLASS
 	select IIO_BUFFER
 	select IIO_KFIFO_BUF
 	select IIO_TRIGGERED_BUFFER
