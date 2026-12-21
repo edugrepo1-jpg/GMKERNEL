@@ -11,7 +11,7 @@ exemplo, usa DTBs distintos para 4G e 5G, com mapas de RAM diferentes.
 
 | Família | Modelos | Estado dos DTBs |
 | --- | --- | --- |
-| r8s · Galaxy S20 FE | SM-G780F | Presente. Primeiro alvo de boot Android. |
+| r8s · Galaxy S20 FE | SM-G780F | Presente e adaptado para o ColorOS 17: EA8079 com DPU30, toque Zinitix ZT7650 ou STM FTS5CU56A, UFS/TEEgris, áudio, rádio, sensor hub, NFC, Bluetooth, microSD, G2D/MSCL. O último boot físico completo é anterior às integrações de hardware recentes; ver "Estado do r8s" abaixo. |
 | x1s · Galaxy S20 | SM-G980F e SM-G981B | Presentes para 4G e 5G. |
 | y2s · Galaxy S20+ | SM-G985F e SM-G986B | Descrições iniciais de placa e UFS. |
 | z3s · Galaxy S20 Ultra | SM-G988B | Placa compartilhada do S20/S20+ (One UI, `exynos990-hubble-lte-common.dtsi`) com os valores do z3s (painel hubble3, toque, bateria, câmeras). Usa só 8 GB de RAM até conferir o mapa do aparelho. Não testado em hardware. |
@@ -29,7 +29,9 @@ Os DTs compartilham a descrição do Exynos 990 em `arch/arm64/boot/dts/exynos/e
 
 A qualificação da ROM começa pelo boot do Android com ramdisk, UFS, ADB e SELinux enforcing. Depois compara tela a 120 Hz, GPU, Wi-Fi, SIM, dados móveis, chamadas e IMS, GPS, sensores, áudio, câmeras, Bluetooth, NFC, biometria, USB, carga e suspensão. O 4.19 em uso no r8s é a referência funcional para essa comparação.
 
-O DTB r8s habilita os dois nós UFS que a imagem de produção do VibeOS já ligava. No ColorOS de referência, raiz, vendor, product e odm são EROFS, /data é F2FS e /metadata é ext4. O próximo passo de boot requer empacotar o ramdisk Sleepyhead e validar o mapa de partições. A configuração de criptografia de disco e o acesso a /data ainda precisam de validação com o Android da ROM.
+O DTB r8s habilita os dois nós UFS que a imagem de produção do VibeOS já ligava. No ColorOS de referência, raiz, vendor, product e odm são EROFS, /data é F2FS e /metadata é ext4. O workflow `build-r8s-test-shim.yml` ("Assemble the r8s Android boot test") compila o shim U-Boot, monta o par `boot.img` + `dtbo.img` com o ramdisk Android e o publica nos artefatos `r8s-android-boot-test-pair` e `sleepyhead-kernel7-r8s-hardware-test`; os módulos vão à parte em `r8s-kernel7-android-modules`.
+
+No segundo teste físico (execução 50118169898, revisão `9ae55e0f4a`), o Linux 7.2.15-r8s+ chegou a executar o `/init` do ColorOS em cerca de um segundo, enumerou o UFS KIOXIA como `sda` com 32 partições e parou no panic `realpath failed: /dev/block/by-name/super`. A revisão `a9705c6e17` passou a reconhecer o controlador UFS do kernel 7 (plataforma `13100000.ufs` abaixo de `soc@0`) na formação dos links de boot. As builds seguintes (`50120049604`, `50121480800`) foram preparadas mas ainda não testadas no aparelho; o aparelho voltou ao kernel 4.19 e o boot completo com as adaptações mais recentes continua pendente de validação física. A configuração de criptografia de disco e o acesso a /data também precisam ser validados com o Android da ROM.
 
 ## Compatibilidade de userspace Android
 
@@ -71,18 +73,51 @@ A configuração Sleepyhead inclui o DMA-BUF system heap e uma interface ION
 limitada a buffers de sistema em cache. A adaptação segue a descoberta do
 [port do Miguel](https://github.com/miguelbarretoo/yet_another_990_upstream/commit/40a07b57ffbf).
 Alocações seguras, sem cache e heaps privados dos HALs ainda precisam de
-integração própria. O controlador gráfico do kernel 7 continua Panfrost e
-precisa de uma pilha gráfica Android compatível.
+integração própria. A GPU usa o driver ARM Mali Valhall kbase r38p1
+(`a28e517868`, `736b094efe`) para a pilha One UI/ColorOS, com devfreq do
+Exynos 990; o Panfrost não é mais o controlador ativo. A composição no r8s
+vem do DPU30 legado com o painel EA8079, do G2D com DMA-BUF (RGB, AFBC, SBWC
+e HDR) e do MSCL V4L2.
 
 O painel EA8079 do r8s registra `/sys/class/backlight/panel`, como o driver
 que acompanha o ColorOS atual. A curva de 0 a 255 permanece a do painel DRM.
 O ajuste com fator 100 do S6E3HAB da One UI resolve outra escala.
 
+Há dois controladores de toque possíveis no r8s, ambos descritos em
+`&hsi2c_15`: o Zinitix ZT7650 em `0x20` e o STM FTS5CU56A em `0x49` (algumas
+unidades SM-G780F). Os dois nós ficam habilitados e o driver do chip ausente
+falha no probe devolvendo o regulador `tsp_vdd` e o GPIO de interrupção. O
+driver STM é o port do 4.19 (`drivers/input/touchscreen/stm/fts5cu56a/`),
+com `stm,bringup = <1>` porque o firmware `tsp_stm/fts5cu56a_r8.bin` ainda
+não faz parte do ramdisk do kernel 7.
+
 O artefato `r8s-kernel7-android-modules` carrega os novos módulos
 descomprimidos, a ordem de carga, as dependências, a revisão e os hashes.
 A montagem segue o layout plano usado por Android e pelo empacotador 5.15
-do Miguel. Wi-Fi, modem e sensor hub precisam de firmware e adaptação de
-HAL. A build conserva a lista separada do ramdisk de primeiro estágio.
+do Miguel. A build conserva a lista separada do ramdisk de primeiro estágio.
+O r8s carrega hoje `bcm4775-shub`, `leds-rt8547` e `ntsync` como módulos;
+o firmware BCM4775 B1, o firmware QCA6390 (ath11k) e as tabelas Samsung
+externas do S-Boot são integrados no próprio CI.
+
+## Estado do r8s
+
+Integrado no kernel 7 para o SM-G780F e compilado no GitHub: BinderFS,
+EROFS, F2FS com casefold/fs-verity, ashmem sobre memfd, eventos USB
+configfs, TEEgris v4/TZDEV com RPMB seguro, UFS e caminho de plataforma
+para o init, CMSSP (`/dev/ssp`), schedtune, ION compat, GPU Mali kbase,
+DPU30 + EA8079 (60/96/120 Hz, brilho, mDNIe), toque Zinitix ZT7650 e STM
+FTS5CU56A, battery-compat + MAX77705, ABOX/Picasso/Prince/VTS, CPIF S5123,
+MFC v14/CSIS/câmeras, sensor hub BCM4775 (BBD/SSP), NFC S3NRN4V, Bluetooth
+QCA6390, Wi-Fi ath11k+QCA6390, microSD `dwmmc2`, G2D, MSCL e `xt_quota2`
+rev. 3.
+
+Já observado em hardware: boot do Linux 7.2.15-r8s+ até o `/init` do
+ColorOS com o UFS enumerado (segundo teste físico); no x1slte, One UI 8
+com display, GPU, toque, UFS/TEEgris/RPMB/CMSSP, s2idle, áudio pelo ABOX e
+carga MAX77705. Ainda falta validar no r8s, com as adaptações atuais:
+boot completo até `sys.boot_completed=1`, tela/GPU no ColorOS, toque nas
+duas variantes (Zinitix e STM), Wi-Fi, rádio/SIM/IMS, sensores/GPS,
+áudio, câmeras, NFC, Bluetooth, carga e suspensão.
 
 ## Diagnóstico do ABOX no x1slte
 
