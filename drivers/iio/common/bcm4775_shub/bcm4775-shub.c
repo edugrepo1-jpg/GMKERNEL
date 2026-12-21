@@ -357,6 +357,9 @@ struct shub_bbd {
 	struct shub *hub;
 	struct miscdevice tty;
 	struct miscdevice patch;
+	struct miscdevice control;
+	struct class *sec_class;
+	struct device *sensorhub_dev, *gps_dev;
 	struct mutex lock;
 	struct kref ref;
 	struct delayed_work receive;
@@ -364,6 +367,9 @@ struct shub_bbd {
 	struct kfifo rx;
 	bool opened;
 	bool suspended;
+	bool vdd_enabled;
+	bool reset_pending;
+	unsigned int ctrl_offset;
 	int error;
 };
 
@@ -2218,6 +2224,7 @@ static void shub_gnss_exit(struct shub *h)
 /* Android lhd owns TL in this mode. The kernel only handles SSI framing. */
 #define BBD_RX_SIZE		(32 * 1024)
 #define BBD_RECEIVE_BUDGET	16
+static const char bbd_reset_req[] = "BBD:RESET_REQ";
 
 static void shub_bbd_free(struct kref *ref)
 {
@@ -2225,6 +2232,13 @@ static void shub_bbd_free(struct kref *ref)
 
 	kfifo_free(&bbd->rx);
 	kfree(bbd);
+}
+
+static void shub_bbd_transfer_error(struct shub_bbd *bbd, int error)
+{
+	WRITE_ONCE(bbd->error, error);
+	WRITE_ONCE(bbd->reset_pending, true);
+	wake_up_interruptible(&bbd->wait);
 }
 
 static void shub_bbd_receive(struct work_struct *work)
@@ -2237,7 +2251,7 @@ static void shub_bbd_receive(struct work_struct *work)
 
 	mutex_lock(&bbd->lock);
 	h = bbd->hub;
-	if (!h || !bbd->opened || bbd->suspended ||
+	if (!h || !bbd->opened || bbd->suspended || !bbd->vdd_enabled ||
 	    !gpiod_get_value_cansleep(h->host_req))
 		goto out;
 	if (!shub_hello(h)) {
@@ -2252,10 +2266,8 @@ static void shub_bbd_receive(struct work_struct *work)
 			queue_delayed_work(system_freezable_wq, &bbd->receive, 1);
 	}
 	gpiod_set_value_cansleep(h->mcu_req, 0);
-	if (ret < 0) {
-		WRITE_ONCE(bbd->error, ret);
-		wake_up_interruptible(&bbd->wait);
-	}
+	if (ret < 0)
+		shub_bbd_transfer_error(bbd, ret);
 out:
 	mutex_unlock(&bbd->lock);
 }
@@ -2285,8 +2297,6 @@ static int shub_bbd_open(struct inode *inode, struct file *file)
 	} else {
 		kfifo_reset(&bbd->rx);
 		WRITE_ONCE(bbd->error, 0);
-		gpiod_set_value_cansleep(h->pwr_en, 1);
-		msleep(20);
 		kref_get(&bbd->ref);
 		bbd->opened = true;
 		queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
@@ -2300,10 +2310,8 @@ static int shub_bbd_release(struct inode *inode, struct file *file)
 	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, tty);
 
 	mutex_lock(&bbd->lock);
-	if (bbd->hub) {
+	if (bbd->hub)
 		gpiod_set_value_cansleep(bbd->hub->mcu_req, 0);
-		gpiod_set_value_cansleep(bbd->hub->pwr_en, 0);
-	}
 	bbd->opened = false;
 	mutex_unlock(&bbd->lock);
 	kref_put(&bbd->ref, shub_bbd_free);
@@ -2367,9 +2375,13 @@ static ssize_t shub_bbd_write(struct file *file, const char __user *buf,
 		ret = -ENODEV;
 	} else if (bbd->suspended) {
 		ret = -EAGAIN;
+	} else if (!bbd->vdd_enabled) {
+		ret = -EHOSTDOWN;
 	} else {
 		ret = shub_hello(h) ? shub_ssi_send(h, bytes, count, &completed) : -ETIMEDOUT;
 		gpiod_set_value_cansleep(h->mcu_req, 0);
+		if (ret < 0 && !completed)
+			shub_bbd_transfer_error(bbd, ret);
 		if (gpiod_get_value_cansleep(h->host_req))
 			queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
 	}
@@ -2441,6 +2453,216 @@ static const struct file_operations shub_bbd_patch_fops = {
 	.read = shub_bbd_patch_read,
 };
 
+static ssize_t mcu_power_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	int ret;
+
+	mutex_lock(&bbd->lock);
+	ret = bbd->hub ? regulator_is_enabled(bbd->hub->vdd) : -ENODEV;
+	mutex_unlock(&bbd->lock);
+	return ret < 0 ? ret : sysfs_emit(buf, "%d\n", ret);
+}
+
+static ssize_t mcu_power_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	struct shub *h;
+	unsigned int enable;
+	int ret;
+
+	if (kstrtouint(buf, 10, &enable) || enable > 1)
+		return -EINVAL;
+	mutex_lock(&bbd->lock);
+	h = bbd->hub;
+	if (!h) {
+		ret = -ENODEV;
+	} else if (bbd->suspended) {
+		ret = -EAGAIN;
+	} else if (enable == bbd->vdd_enabled) {
+		ret = 0;
+	} else {
+		if (!enable)
+			gpiod_set_value_cansleep(h->mcu_req, 0);
+		ret = enable ? regulator_enable(h->vdd) : regulator_disable(h->vdd);
+		if (!ret) {
+			bbd->vdd_enabled = enable;
+			kfifo_reset(&bbd->rx);
+			WRITE_ONCE(bbd->error, 0);
+			msleep(20);
+			if (enable)
+				queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
+		}
+	}
+	mutex_unlock(&bbd->lock);
+	return ret ? ret : (ssize_t)count;
+}
+
+static DEVICE_ATTR(mcu_power, 0664, mcu_power_show, mcu_power_store);
+
+static struct attribute *shub_bbd_sensorhub_attrs[] = {
+	&dev_attr_mcu_power.attr, NULL,
+};
+ATTRIBUTE_GROUPS(shub_bbd_sensorhub);
+
+static ssize_t value_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	int ret;
+
+	mutex_lock(&bbd->lock);
+	ret = bbd->hub ? gpiod_get_value_cansleep(bbd->hub->pwr_en) : -ENODEV;
+	mutex_unlock(&bbd->lock);
+	return ret < 0 ? ret : sysfs_emit(buf, "%d\n", ret);
+}
+
+static ssize_t value_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct shub_bbd *bbd = dev_get_drvdata(dev);
+	unsigned int enable;
+	int ret = 0;
+
+	if (kstrtouint(buf, 10, &enable) || enable > 1)
+		return -EINVAL;
+	mutex_lock(&bbd->lock);
+	if (!bbd->hub)
+		ret = -ENODEV;
+	else if (bbd->suspended)
+		ret = -EAGAIN;
+	else
+		gpiod_set_value_cansleep(bbd->hub->pwr_en, enable);
+	mutex_unlock(&bbd->lock);
+	return ret ? ret : (ssize_t)count;
+}
+
+static DEVICE_ATTR_RW(value);
+
+static struct attribute *shub_bbd_gps_attrs[] = { &dev_attr_value.attr, NULL };
+static const struct attribute_group shub_bbd_gps_group = {
+	.name = "GPS_PWR_EN", .attrs = shub_bbd_gps_attrs,
+};
+static const struct attribute_group *shub_bbd_gps_groups[] = { &shub_bbd_gps_group, NULL };
+
+static int shub_bbd_control_open(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, control);
+	int ret = 0;
+
+	mutex_lock(&bbd->lock);
+	if (bbd->hub)
+		kref_get(&bbd->ref);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&bbd->lock);
+	return ret ?: stream_open(inode, file);
+}
+
+static int shub_bbd_control_release(struct inode *inode, struct file *file)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, control);
+
+	kref_put(&bbd->ref, shub_bbd_free);
+	return 0;
+}
+
+static ssize_t shub_bbd_control_read(struct file *file, char __user *buf,
+				    size_t count, loff_t *pos)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, control);
+	ssize_t ret;
+	loff_t offset;
+
+	if (!count)
+		return 0;
+	if (mutex_lock_interruptible(&bbd->lock))
+		return -ERESTARTSYS;
+	if (!bbd->hub) {
+		ret = -ENODEV;
+	} else if (!bbd->reset_pending) {
+		ret = file->f_flags & O_NONBLOCK ? -EAGAIN : 0;
+	} else {
+		offset = bbd->ctrl_offset;
+		ret = simple_read_from_buffer(buf, count, &offset,
+					      bbd_reset_req, sizeof(bbd_reset_req));
+		if (offset == sizeof(bbd_reset_req)) {
+			WRITE_ONCE(bbd->reset_pending, false);
+			bbd->ctrl_offset = 0;
+		} else {
+			bbd->ctrl_offset = offset;
+		}
+	}
+	mutex_unlock(&bbd->lock);
+	return ret;
+}
+
+static ssize_t shub_bbd_control_write(struct file *file, const char __user *buf,
+				     size_t count, loff_t *pos)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, control);
+	char command[64];
+	struct shub *h;
+	ssize_t ret = count;
+	unsigned int version;
+
+	if (!count || count >= sizeof(command))
+		return -EINVAL;
+	if (copy_from_user(command, buf, count))
+		return -EFAULT;
+	command[count] = '\0';
+	if (strnlen(command, count) < count - 1)
+		return -EINVAL;
+	strim(command);
+	mutex_lock(&bbd->lock);
+	h = bbd->hub;
+	if (!h) {
+		ret = -ENODEV;
+	} else if (!strcmp(command, "BBD:PassThru=1") || !strcmp(command, "SSI:PassThru=1")) {
+		__pm_wakeup_event(h->ws, 10000);
+	} else if (!strcmp(command, "ESW:READY") || !strcmp(command, "BBD:PassThru=0") ||
+		   !strcmp(command, "SSI:PassThru=0")) {
+		__pm_relax(h->ws);
+		if (bbd->opened)
+			queue_delayed_work(system_freezable_wq, &bbd->receive, 0);
+	} else if (!strcmp(command, "ESW:NOTREADY") || !strcmp(command, "ESW:CRASHED")) {
+		kfifo_reset(&bbd->rx);
+		__pm_relax(h->ws);
+	} else if (!strncmp(command, "SSP:ANDROID_VERSION:", 20)) {
+		if (kstrtouint(command + 20, 10, &version))
+			ret = -EINVAL;
+		else
+			dev_dbg(&h->spi->dev, "lhd reports Android %u\n", version);
+	} else {
+		ret = -EOPNOTSUPP;
+	}
+	mutex_unlock(&bbd->lock);
+	return ret;
+}
+
+static __poll_t shub_bbd_control_poll(struct file *file, poll_table *pt)
+{
+	struct shub_bbd *bbd = container_of(file->private_data, struct shub_bbd, control);
+	__poll_t events = EPOLLOUT | EPOLLWRNORM;
+
+	poll_wait(file, &bbd->wait, pt);
+	if (!READ_ONCE(bbd->hub))
+		return EPOLLERR | EPOLLHUP;
+	if (READ_ONCE(bbd->reset_pending))
+		events |= EPOLLIN | EPOLLRDNORM;
+	return events;
+}
+
+static const struct file_operations shub_bbd_control_fops = {
+	.owner = THIS_MODULE,
+	.open = shub_bbd_control_open,
+	.release = shub_bbd_control_release,
+	.read = shub_bbd_control_read,
+	.write = shub_bbd_control_write,
+	.poll = shub_bbd_control_poll,
+};
+
 static void shub_bbd_exit(struct shub *h)
 {
 	struct shub_bbd *bbd = h->bbd;
@@ -2451,10 +2673,17 @@ static void shub_bbd_exit(struct shub *h)
 	wake_up_interruptible(&bbd->wait);
 	misc_deregister(&bbd->tty);
 	misc_deregister(&bbd->patch);
+	misc_deregister(&bbd->control);
+	device_unregister(bbd->gps_dev);
+	device_unregister(bbd->sensorhub_dev);
+	class_destroy(bbd->sec_class);
 	free_irq(h->irq, bbd);
 	cancel_delayed_work_sync(&bbd->receive);
 	gpiod_set_value_cansleep(h->mcu_req, 0);
 	gpiod_set_value_cansleep(h->pwr_en, 0);
+	if (bbd->vdd_enabled)
+		regulator_disable(h->vdd);
+	wakeup_source_unregister(h->ws);
 	kref_put(&bbd->ref, shub_bbd_free);
 }
 
@@ -2477,7 +2706,7 @@ static int shub_bbd_init(struct shub *h)
 	ret = kfifo_alloc(&bbd->rx, BBD_RX_SIZE, GFP_KERNEL);
 	if (ret)
 		goto free;
-	bbd->hub = h;
+	bbd->vdd_enabled = true;
 	bbd->tty = (struct miscdevice) {
 		.minor = MISC_DYNAMIC_MINOR, .name = "ttyBCM", .parent = dev,
 		.fops = &shub_bbd_tty_fops, .mode = 0600,
@@ -2486,20 +2715,62 @@ static int shub_bbd_init(struct shub *h)
 		.minor = MISC_DYNAMIC_MINOR, .name = "bbd_patch", .parent = dev,
 		.fops = &shub_bbd_patch_fops, .mode = 0400,
 	};
+	bbd->control = (struct miscdevice) {
+		.minor = MISC_DYNAMIC_MINOR, .name = "bbd_control", .parent = dev,
+		.fops = &shub_bbd_control_fops, .mode = 0600,
+	};
+	h->ws = wakeup_source_register(dev, "bcm4775-bbd-patch");
+	if (!h->ws) {
+		ret = -ENOMEM;
+		goto free;
+	}
 	h->bbd = bbd;
+	bbd->sec_class = class_create("sec");
+	if (IS_ERR(bbd->sec_class)) {
+		ret = PTR_ERR(bbd->sec_class);
+		goto wakeup;
+	}
 	ret = request_irq(h->irq, shub_bbd_irq, IRQF_TRIGGER_RISING, "ttyBCM", bbd);
 	if (ret)
-		goto free;
+		goto class;
 	ret = misc_register(&bbd->patch);
 	if (ret)
 		goto irq;
 	ret = misc_register(&bbd->tty);
-	if (!ret)
+	if (ret)
+		goto patch;
+	ret = misc_register(&bbd->control);
+	if (ret)
+		goto tty;
+	bbd->sensorhub_dev = device_create_with_groups(bbd->sec_class, dev, 0, bbd,
+						       shub_bbd_sensorhub_groups, "sensorhub");
+	if (IS_ERR(bbd->sensorhub_dev)) {
+		ret = PTR_ERR(bbd->sensorhub_dev);
+		goto control;
+	}
+	bbd->gps_dev = device_create_with_groups(bbd->sec_class, dev, 0, bbd,
+						 shub_bbd_gps_groups, "gps");
+	if (!IS_ERR(bbd->gps_dev)) {
+		mutex_lock(&bbd->lock);
+		WRITE_ONCE(bbd->hub, h);
+		mutex_unlock(&bbd->lock);
 		return 0;
+	}
+	ret = PTR_ERR(bbd->gps_dev);
+	device_unregister(bbd->sensorhub_dev);
+control:
+	misc_deregister(&bbd->control);
+tty:
+	misc_deregister(&bbd->tty);
+patch:
 	misc_deregister(&bbd->patch);
 irq:
 	free_irq(h->irq, bbd);
 	cancel_delayed_work_sync(&bbd->receive);
+class:
+	class_destroy(bbd->sec_class);
+wakeup:
+	wakeup_source_unregister(h->ws);
 free:
 	h->bbd = NULL;
 	kref_put(&bbd->ref, shub_bbd_free);
@@ -2659,7 +2930,6 @@ static void shub_remove(struct spi_device *spi)
 
 	if (h->bbd) {
 		shub_bbd_exit(h);
-		regulator_disable(h->vdd);
 		return;
 	}
 
