@@ -180,15 +180,15 @@
 		/*
 		 * debug-snapshot log_kernel: the stock and Lineage Recovery
 		 * kernels show this buffer raw as /proc/last_kmsg on the next
-		 * boot. Keep a console and one shutdown/panic record in it.
+		 * boot, so a console written here is readable from the recovery.
+		 * Keep the whole 2 MiB as console, as the r8s recovery expects:
+		 * the x1slte split into record + console moves the console to
+		 * 0xfda10000, outside the /proc/last_kmsg window.
 		 */
 		ramoops@fd910000 {
 			compatible = "ramoops";
 			reg = <0 0xfd910000 0 0x200000>;
-			record-size = <0x100000>;
-			console-size = <0x100000>;
-			/* Also dump orderly Android init reboots. */
-			max-reason = <4>;
+			console-size = <0x200000>;
 			no-map;
 		};
 
