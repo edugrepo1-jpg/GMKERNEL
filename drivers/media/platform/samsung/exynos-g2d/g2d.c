@@ -68,6 +68,12 @@ struct g2d_device {
 	struct g2d_request *stuck;
 };
 
+struct g2d_context {
+	struct g2d_device *g2d;
+	unsigned int priority;
+	bool can_set_priority;
+};
+
 struct g2d_mapping {
 	struct dma_buf *buf;
 	struct dma_buf_attachment *attachment;
@@ -338,7 +344,7 @@ static irqreturn_t g2d_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static int g2d_run(struct g2d_device *g2d, struct g2d_request *req)
+static int g2d_run(struct g2d_device *g2d, struct g2d_request *req, u32 priority)
 {
 	u32 state;
 	int ret;
@@ -357,7 +363,7 @@ static int g2d_run(struct g2d_device *g2d, struct g2d_request *req)
 	writel(G2D_INT_ERRORS, g2d->regs + G2D_INT_ENABLE);
 	enable_irq(g2d->irq);
 	dma_wmb();
-	writel(BIT(4), g2d->regs + G2D_JOB_HEADER);
+	writel(priority << 4, g2d->regs + G2D_JOB_HEADER);
 	writel(lower_32_bits(g2d->queue_dma), g2d->regs + G2D_JOB_ADDRESS);
 	writel(g2d->count, g2d->regs + G2D_JOB_COUNT);
 	writel(1, g2d->regs + G2D_JOB_PUSH);
@@ -434,9 +440,10 @@ fail:
 	return ret;
 }
 
-static int g2d_process(struct g2d_device *g2d, struct g2d_request *req,
+static int g2d_process(struct g2d_context *ctx, struct g2d_request *req,
 		       void __user *arg)
 {
+	struct g2d_device *g2d = ctx->g2d;
 	struct g2d_task_data *task = &req->task;
 	/* laptime_in_usec has the same offset in the native and compat ABIs. */
 	u32 __user *elapsed = arg + offsetof(struct g2d_task_data, laptime_in_usec);
@@ -444,7 +451,8 @@ static int g2d_process(struct g2d_device *g2d, struct g2d_request *req,
 	ktime_t start;
 	int ret;
 
-	if (task->version != 1 || !task->num_source ||
+	/* The legacy ABI uses the ioctl number to identify the task layout. */
+	if (!task->num_source ||
 	    task->num_source > G2D_MAX_IMAGES || task->priority > G2D_MAX_PRIORITY ||
 	    task->num_release_fences > G2D_MAX_RELEASE_FENCES)
 		return -EINVAL;
@@ -474,7 +482,7 @@ static int g2d_process(struct g2d_device *g2d, struct g2d_request *req,
 		g2d_emit(g2d, G2D_LAYER_UPDATE, mask);
 
 	start = ktime_get();
-	ret = g2d_run(g2d, req);
+	ret = g2d_run(g2d, req, READ_ONCE(ctx->priority));
 	if (!ret && put_user((u32)ktime_us_delta(ktime_get(), start), elapsed))
 		ret = -EFAULT;
 unmap:
@@ -580,21 +588,51 @@ static int g2d_read_compat_task(struct g2d_request *req, void __user *arg)
 static int g2d_open(struct inode *inode, struct file *file)
 {
 	struct miscdevice *misc = file->private_data;
+	struct g2d_device *g2d = dev_get_drvdata(misc->parent);
+	struct g2d_context *ctx;
 
-	file->private_data = dev_get_drvdata(misc->parent);
+	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+	ctx->g2d = g2d;
+	ctx->can_set_priority = misc == &g2d->misc;
+	ctx->priority = 1; /* Samsung's medium priority */
+	file->private_data = ctx;
 	return nonseekable_open(inode, file);
+}
+
+static int g2d_release(struct inode *inode, struct file *file)
+{
+	kfree(file->private_data);
+	return 0;
+}
+
+static int g2d_set_priority(struct g2d_context *ctx, const s32 __user *arg)
+{
+	s32 priority;
+
+	if (!ctx->can_set_priority)
+		return -EPERM;
+	if (get_user(priority, arg))
+		return -EFAULT;
+	if (priority < 0 || priority > G2D_MAX_PRIORITY)
+		return -EINVAL;
+	WRITE_ONCE(ctx->priority, priority);
+	return 0;
 }
 
 static long g2d_ioctl(struct file *file, unsigned int cmd, unsigned long data)
 {
-	struct g2d_device *g2d = file->private_data;
+	struct g2d_context *ctx = file->private_data;
 	void __user *arg = (void __user *)data;
 	struct g2d_request *req;
 	int ret;
 
 	if (cmd == G2D_IOC_VERSION)
 		return put_user(1, (u32 __user *)arg);
-	if (cmd == G2D_IOC_PRIORITY || cmd == G2D_IOC_PERFORMANCE)
+	if (cmd == G2D_IOC_PRIORITY)
+		return g2d_set_priority(ctx, arg);
+	if (cmd == G2D_IOC_PERFORMANCE)
 		return -EOPNOTSUPP;
 
 	switch (cmd) {
@@ -616,8 +654,8 @@ static long g2d_ioctl(struct file *file, unsigned int cmd, unsigned long data)
 #endif
 		ret = g2d_read_task(req, arg);
 	if (!ret)
-		ret = g2d_process(g2d, req, arg);
-	if (READ_ONCE(g2d->stuck) != req)
+		ret = g2d_process(ctx, req, arg);
+	if (READ_ONCE(ctx->g2d->stuck) != req)
 		kfree(req);
 	return ret;
 }
@@ -625,6 +663,7 @@ static long g2d_ioctl(struct file *file, unsigned int cmd, unsigned long data)
 static const struct file_operations g2d_fops = {
 	.owner = THIS_MODULE,
 	.open = g2d_open,
+	.release = g2d_release,
 	.unlocked_ioctl = g2d_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 };
