@@ -254,6 +254,8 @@ jobs:
             done
             test "$g2d_dma0" = "$(fdtget -t x "$board" /soc@0/iommu@18a80000 phandle)"
             test "$g2d_dma1" = "$(fdtget -t x "$board" /soc@0/iommu@18ab0000 phandle)"
+            read -r -a memory_banks <<< "$(fdtget -t x "$board" /memory@80000000 reg)"
+            test "${memory_banks[*]:4:4}" = '0 c1b00000 0 1e500000'
             # Keep the r8s recovery console and the EA8079 hard IRQs in sync.
             ramoops=/reserved-memory/ramoops@fd910000
             test "$(fdtget -t x "$board" "$ramoops" reg)" = '0 fd910000 0 200000'

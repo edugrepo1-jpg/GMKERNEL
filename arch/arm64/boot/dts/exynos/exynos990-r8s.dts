@@ -64,8 +64,10 @@
 	memory@80000000 {
 		device_type = "memory";
 		reg = <0x0 0x80000000 0x0 0x3ab00000>,
-		      /* Memory hole */
-		      <0x0 0xc1200000 0x0 0x1ee00000>,
+		      /* Start after the firmware-owned area and S2MPU table.
+		       * Stores to unreserved pages below the table can stall a CPU.
+		       */
+		      <0x0 0xc1b00000 0x0 0x1e500000>,
 		      /* Memory hole */
 		      <0x0 0xe1900000 0x0 0x1e700000>,
 		      /* Memory hole - last block: 4 GiB on the 6 GiB G780F, as
