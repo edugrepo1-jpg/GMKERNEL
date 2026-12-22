@@ -194,7 +194,7 @@
 			name = "conn-det";
 			gpios = <&gpa0 0 0>; 	/* 0:OK, 1:NOK (detach) */
 			dir = <1>;  				/* IN */
-			irq-type = <0x00002001>;	/* RISING EDGE | ONE_SHOT */
+			irq-type = <IRQ_TYPE_EDGE_RISING>;
 		};
 
 		disp-det {
@@ -215,7 +215,7 @@
 			name = "err-fg";
 			gpios = <&gpa3 5 0>; 		/* 0:NOK(active) 1:OK */
 			dir = <1>;  				/* IN */
-			irq-type = <0x00002001>;	/* RISING EDGE | ONE_SHOT */
+			irq-type = <IRQ_TYPE_EDGE_RISING>;
 		};
 	};
 
