@@ -11,6 +11,7 @@
 
 #include <linux/string.h>
 #include <linux/platform_device.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/of_irq.h>
 #include <linux/module.h>
@@ -1410,10 +1411,17 @@ static int platform_uevent(const struct device *dev, struct kobj_uevent_env *env
 	return 0;
 }
 
+static bool platform_trace_mscl(struct device *dev)
+{
+	return initcall_debug &&
+	       of_device_is_compatible(dev->of_node, "samsung,exynos990-mscl");
+}
+
 static int platform_probe(struct device *_dev)
 {
 	struct platform_driver *drv = to_platform_driver(_dev->driver);
 	struct platform_device *dev = to_platform_device(_dev);
+	bool trace_mscl = platform_trace_mscl(_dev);
 	int ret;
 
 	/*
@@ -1426,12 +1434,18 @@ static int platform_probe(struct device *_dev)
 	if (unlikely(drv->probe == platform_probe_fail))
 		return -ENXIO;
 
+	if (trace_mscl)
+		dev_info(_dev, "MSCL probe: applying clock defaults\n");
 	ret = of_clk_set_defaults(_dev->of_node, false);
 	if (ret < 0)
 		return ret;
 
+	if (trace_mscl)
+		dev_info(_dev, "MSCL probe: attaching and powering the domain\n");
 	ret = dev_pm_domain_attach(_dev, PD_FLAG_ATTACH_POWER_ON |
 					 PD_FLAG_DETACH_POWER_OFF);
+	if (trace_mscl)
+		dev_info(_dev, "MSCL probe: domain attach returned %d\n", ret);
 	if (ret)
 		goto out;
 
@@ -1473,11 +1487,16 @@ static int platform_dma_configure(struct device *dev)
 {
 	struct device_driver *drv = READ_ONCE(dev->driver);
 	struct fwnode_handle *fwnode = dev_fwnode(dev);
+	bool trace_mscl = platform_trace_mscl(dev);
 	enum dev_dma_attr attr;
 	int ret = 0;
 
 	if (is_of_node(fwnode)) {
+		if (trace_mscl)
+			dev_info(dev, "MSCL probe: configuring DT DMA and SysMMU\n");
 		ret = of_dma_configure(dev, to_of_node(fwnode), true);
+		if (trace_mscl)
+			dev_info(dev, "MSCL probe: DT DMA configuration returned %d\n", ret);
 	} else if (is_acpi_device_node(fwnode)) {
 		attr = acpi_get_dma_attr(to_acpi_device_node(fwnode));
 		ret = acpi_dma_configure(dev, attr);
@@ -1486,7 +1505,11 @@ static int platform_dma_configure(struct device *dev)
 	if (ret || !drv || to_platform_driver(drv)->driver_managed_dma)
 		return ret;
 
+	if (trace_mscl)
+		dev_info(dev, "MSCL probe: taking the default IOMMU domain\n");
 	ret = iommu_device_use_default_domain(dev);
+	if (trace_mscl)
+		dev_info(dev, "MSCL probe: default IOMMU domain returned %d\n", ret);
 	if (ret)
 		arch_teardown_dma_ops(dev);
 

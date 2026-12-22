@@ -6,6 +6,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/dma-fence.h>
 #include <linux/file.h>
+#include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/iopoll.h>
@@ -815,8 +816,15 @@ static const struct v4l2_ioctl_ops mscl_ioctls = {
 static int mscl_runtime_resume(struct device *dev)
 {
 	struct mscl_dev *mscl = dev_get_drvdata(dev);
+	bool trace_probe = initcall_debug && !mscl->m2m;
+	int ret;
 
-	return clk_bulk_prepare_enable(mscl->nclocks, mscl->clocks);
+	if (trace_probe)
+		dev_info(dev, "MSCL probe: enabling hardware clocks\n");
+	ret = clk_bulk_prepare_enable(mscl->nclocks, mscl->clocks);
+	if (trace_probe)
+		dev_info(dev, "MSCL probe: clock enable returned %d\n", ret);
+	return ret;
 }
 
 static int mscl_runtime_suspend(struct device *dev)
@@ -854,6 +862,12 @@ static const struct dev_pm_ops mscl_pm = {
 	SYSTEM_SLEEP_PM_OPS(mscl_suspend, mscl_resume)
 };
 
+static void mscl_probe_step(struct device *dev, const char *step)
+{
+	if (initcall_debug)
+		dev_info(dev, "MSCL probe: %s\n", step);
+}
+
 static int mscl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -862,6 +876,7 @@ static int mscl_probe(struct platform_device *pdev)
 	u32 version;
 	int ret;
 
+	mscl_probe_step(dev, "driver entered");
 	if (!device_iommu_mapped(dev))
 		return dev_err_probe(dev, -ENODEV, "MSCL requires an attached SysMMU\n");
 
@@ -874,6 +889,7 @@ static int mscl_probe(struct platform_device *pdev)
 	mscl->dev = dev;
 	platform_set_drvdata(pdev, mscl);
 
+	mscl_probe_step(dev, "mapping registers and acquiring clocks");
 	mscl->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(mscl->regs))
 		return PTR_ERR(mscl->regs);
@@ -881,6 +897,7 @@ static int mscl_probe(struct platform_device *pdev)
 	if (mscl->nclocks != 6)
 		return dev_err_probe(dev, mscl->nclocks < 0 ? mscl->nclocks : -EINVAL,
 				     "missing MSCL clocks\n");
+	mscl_probe_step(dev, "registering IRQ");
 	mscl->irq = platform_get_irq(pdev, 0);
 	if (mscl->irq < 0)
 		return mscl->irq;
@@ -889,19 +906,28 @@ static int mscl_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	mscl_probe_step(dev, "enabling runtime PM");
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
+	mscl_probe_step(dev, "resuming device");
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret < 0)
 		return ret;
+	mscl_probe_step(dev, "setting MSCL_CLOCK_REQUEST at 0x2cc");
 	writel(1, mscl->regs + MSCL_CLOCK_REQUEST);
+	mscl_probe_step(dev, "reading MSCL_VERSION at 0x260");
 	version = readl(mscl->regs + MSCL_VERSION);
+	if (initcall_debug)
+		dev_info(dev, "MSCL probe: version read returned %#x\n", version);
+	mscl_probe_step(dev, "clearing MSCL_CLOCK_REQUEST");
 	writel(0, mscl->regs + MSCL_CLOCK_REQUEST);
+	mscl_probe_step(dev, "releasing runtime PM reference");
 	pm_runtime_put_sync(dev);
 	if (version != 0x05000100 && version != 0x05000000)
 		return dev_err_probe(dev, -ENODEV, "unexpected MSCL version %#x\n", version);
 
+	mscl_probe_step(dev, "initializing V4L2 and workqueue");
 	mutex_init(&mscl->lock);
 	INIT_WORK(&mscl->work, mscl_work);
 	mscl->queue = alloc_ordered_workqueue("exynos-mscl", 0);
@@ -927,6 +953,7 @@ static int mscl_probe(struct platform_device *pdev)
 	video->release = video_device_release_empty;
 	set_bit(V4L2_FL_QUIRK_INVERTED_CROP, &video->flags);
 	video_set_drvdata(video, mscl);
+	mscl_probe_step(dev, "registering /dev/video50");
 	ret = video_register_device(video, VFL_TYPE_VIDEO, 50);
 	if (ret)
 		goto release_m2m;

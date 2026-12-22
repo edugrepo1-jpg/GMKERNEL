@@ -16,8 +16,16 @@ root = Path(sys.argv[1])
 board = root / "board/samsung/exynos-mobile"
 source = board / "exynos-mobile.c"
 environment = board / "exynos990-r8s.env"
+memory = root / "arch/arm/dts/exynos990-r8s-u-boot.dtsi"
 
 text = source.read_text()
+old_bank = "0xc1200000"
+bank_start = "0xc1b00000"
+bank_size = "0x1e500000"
+text = replace_once(text, f"0x80000000, {old_bank}, 0xe1900000, 0x880000000,",
+                    f"0x80000000, {bank_start}, 0xe1900000, 0x880000000,")
+memory_text = replace_once(memory.read_text(), f"<0x0 {old_bank} 0x0 0x1ee00000>",
+                           f"<0x0 {bank_start} 0x0 {bank_size}>")
 anchor = "int misc_init_r(void)\n"
 project_arguments = r'''/*
  * The Samsung command line contains legacy 4.19 debug options. Preserve
@@ -88,13 +96,38 @@ static int sleepyhead_r8s_bootargs(void)
 }
 
 '''
-text = replace_once(text, anchor, project_arguments + anchor)
+ram_check = f'''/*
+ * ARM's bootm FDT fixup copies bi_dram into the Linux tree. Check the
+ * bank populated by the U-Boot control DT before starting Android.
+ */
+static bool sleepyhead_r8s_ram_ready(void)
+{{
+	const struct bd_info *bd = gd->bd;
+
+	if (bd->bi_dram[1].start != {bank_start} ||
+	    bd->bi_dram[1].size != {bank_size}) {{
+		printf("Sleepyhead: invalid r8s DRAM bank 1: %llx + %llx\\n",
+		       (unsigned long long)bd->bi_dram[1].start,
+		       (unsigned long long)bd->bi_dram[1].size);
+		return false;
+	}}
+
+	printf("Sleepyhead: r8s DRAM bank 1: %llx + %llx\\n",
+	       (unsigned long long)bd->bi_dram[1].start,
+	       (unsigned long long)bd->bi_dram[1].size);
+	return true;
+}}
+
+'''
+text = replace_once(text, anchor, project_arguments + ram_check + anchor)
 anchor = '\tenv_set("board", board_info->name);\n'
 text = replace_once(text, anchor, anchor + '''
-	if (!strcmp(board_info->name, "r8s") && !sleepyhead_r8s_bootargs())
+	if (!strcmp(board_info->name, "r8s") && sleepyhead_r8s_ram_ready() &&
+	    !sleepyhead_r8s_bootargs())
 		env_set("sleepyhead_android_ready", "yes");
 ''')
 source.write_text(text)
+memory.write_text(memory_text)
 
 text = environment.read_text()
 for name in ("r8s_args", "r8s_args_rescue"):
@@ -105,7 +138,7 @@ for name in ("r8s_args", "r8s_args_rescue"):
     text = replace_once(text, command,
         '\tsetenv stdout serial,vidconsole; setenv stderr serial,vidconsole;\n'
         '\tif test "${sleepyhead_android_ready}" != yes; then '
-        'echo Sleepyhead: invalid Samsung boot arguments; exit; fi;\n'
+        'echo Sleepyhead: invalid Samsung boot arguments or RAM map; exit; fi;\n'
         '\techo Sleepyhead: launching Linux 7 from the boot FIT; sleep 2;')
 
 text = replace_once(text, "bootmenu_0=VibeOS=", "bootmenu_0=Sleepyhead Android=")

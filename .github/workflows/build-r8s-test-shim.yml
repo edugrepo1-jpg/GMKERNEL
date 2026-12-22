@@ -78,6 +78,9 @@ jobs:
           printf '%s\n' '-g124997411d1f' > u-boot/.scmversion
           make -C u-boot O=out CC=aarch64-linux-gnu-gcc exynos990_defconfig
           make -C u-boot O=out CC=aarch64-linux-gnu-gcc -j"$(nproc)"
+          # bootm exports these control-DT banks, not the FIT DT's original reg.
+          read -r -a banks <<< "$(fdtget -t x u-boot/out/u-boot.dtb /memory@80000000 reg)"
+          test "${banks[*]}" = '0 80000000 0 3ab00000 0 c1b00000 0 1e500000 0 e1900000 0 1e700000 8 80000000 0 fee00000'
           install -m 644 u-boot/out/u-boot.bin "$artifact/"
           bash "$patches/shim/build-ubshim.sh" "$artifact/u-boot.bin" "$artifact/r8s-ubshim.bin"
 
