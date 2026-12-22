@@ -94,10 +94,14 @@ jobs:
           build_dir="$RUNNER_TEMP/kernel"
           make O="$build_dir" exynos9830_defconfig
           model_profile=arch/arm64/configs/r8s.config
+          cmdline="$(scripts/config --file "$model_profile" --state CMDLINE)"
           scripts/kconfig/merge_config.sh -m -O "$build_dir" "$build_dir/.config" "$model_profile"
           if [[ "$R8S_BOOT_TEST" == "true" ]]; then
             scripts/kconfig/merge_config.sh -m -O "$build_dir" "$build_dir/.config" \
               arch/arm64/configs/r8s_boot_diag.config
+            # Record entry and return so a pre-init stall leaves the pending initcall in ramoops.
+            cmdline="initcall_debug $cmdline"
+            scripts/config --file "$build_dir/.config" --set-str CMDLINE "$cmdline"
           fi
           # Android uses an external boot ramdisk. The CI artifact has no userspace.
           scripts/config --file "$build_dir/.config" --set-str INITRAMFS_SOURCE ""
@@ -106,6 +110,7 @@ jobs:
           make O="$build_dir" olddefconfig
           grep -Fx 'CONFIG_INITRAMFS_SOURCE=""' "$build_dir/.config"
           grep -Fx "CONFIG_EXTRA_FIRMWARE=\"$firmware\"" "$build_dir/.config"
+          grep -Fx "CONFIG_CMDLINE=\"$cmdline\"" "$build_dir/.config"
           for setting in CONFIG_ANDROID_BINDERFS=y CONFIG_SECURITY_SELINUX=y CONFIG_EROFS_FS=y \
                          CONFIG_F2FS_FS=y CONFIG_UNICODE=y CONFIG_FS_ENCRYPTION=y \
                          CONFIG_FS_ENCRYPTION_INLINE_CRYPT=y CONFIG_SCSI_UFS_EXYNOS=y \
@@ -119,7 +124,7 @@ jobs:
           done
           while IFS= read -r setting; do
             case "$setting" in
-              CONFIG_INITRAMFS_SOURCE=*|CONFIG_INITRAMFS_ROOT_UID=*|CONFIG_INITRAMFS_ROOT_GID=*|CONFIG_EXTRA_FIRMWARE=*)
+              CONFIG_INITRAMFS_SOURCE=*|CONFIG_INITRAMFS_ROOT_UID=*|CONFIG_INITRAMFS_ROOT_GID=*|CONFIG_EXTRA_FIRMWARE=*|CONFIG_CMDLINE=*)
                 continue
                 ;;
               CONFIG_LOCALVERSION=*)
