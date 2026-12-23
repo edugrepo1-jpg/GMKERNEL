@@ -914,14 +914,12 @@ static int mscl_probe(struct platform_device *pdev)
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret < 0)
 		return ret;
-	mscl_probe_step(dev, "setting MSCL_CLOCK_REQUEST at 0x2cc");
-	writel(1, mscl->regs + MSCL_CLOCK_REQUEST);
+
+	/* The version register only needs the runtime PM clocks. */
 	mscl_probe_step(dev, "reading MSCL_VERSION at 0x260");
 	version = readl(mscl->regs + MSCL_VERSION);
 	if (initcall_debug)
 		dev_info(dev, "MSCL probe: version read returned %#x\n", version);
-	mscl_probe_step(dev, "clearing MSCL_CLOCK_REQUEST");
-	writel(0, mscl->regs + MSCL_CLOCK_REQUEST);
 	mscl_probe_step(dev, "releasing runtime PM reference");
 	pm_runtime_put_sync(dev);
 	if (version != 0x05000100 && version != 0x05000000)

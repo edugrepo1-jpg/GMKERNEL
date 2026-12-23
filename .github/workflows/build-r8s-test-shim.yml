@@ -13,6 +13,10 @@ on:
         description: Compile and validate the matching r8s modules as a separate artifact
         type: boolean
         default: false
+      isolate_mscl:
+        description: Skip the MSCL driver initcall to compare the Android boot
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ jobs:
     with:
       r8s_boot_test: true
       include_modules: ${{ inputs.include_modules || false }}
+      isolate_mscl: ${{ inputs.isolate_mscl || false }}
 
   shim:
     name: Compile the r8s shim and package Boot and DTBO

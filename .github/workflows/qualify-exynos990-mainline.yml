@@ -31,12 +31,15 @@ on:
       include_modules:
         type: boolean
         default: false
+      isolate_mscl:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: exynos990-mainline-7-${{ github.sha }}-${{ inputs.r8s_boot_test || false }}-${{ inputs.include_modules || false }}-${{ inputs.r8s_checks_only || false }}
+  group: exynos990-mainline-7-${{ github.sha }}-${{ inputs.r8s_boot_test || false }}-${{ inputs.include_modules || false }}-${{ inputs.r8s_checks_only || false }}-${{ inputs.isolate_mscl || false }}
   cancel-in-progress: true
 
 jobs:
@@ -48,6 +51,7 @@ jobs:
       R8S_BOOT_TEST: ${{ inputs.r8s_boot_test || inputs.r8s_checks_only || false }}
       R8S_CHECKS_ONLY: ${{ inputs.r8s_checks_only || false }}
       BUILD_R8S_MODULES: ${{ !inputs.r8s_boot_test || inputs.include_modules }}
+      ISOLATE_MSCL: ${{ inputs.isolate_mscl || false }}
     steps:
       - name: Checkout source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -101,6 +105,9 @@ jobs:
               arch/arm64/configs/r8s_boot_diag.config
             # Record entry and return so a pre-init stall leaves the pending initcall in ramoops.
             cmdline="initcall_debug $cmdline"
+            if [[ "$ISOLATE_MSCL" == "true" ]]; then
+              cmdline="initcall_blacklist=mscl_driver_init $cmdline"
+            fi
             scripts/config --file "$build_dir/.config" --set-str CMDLINE "$cmdline"
           fi
           # Android uses an external boot ramdisk. The CI artifact has no userspace.
@@ -139,6 +146,9 @@ jobs:
             esac
           done < "$model_profile"
           if [[ "$R8S_BOOT_TEST" == "true" ]]; then
+            if [[ "$ISOLATE_MSCL" == "true" ]]; then
+              grep -Fx CONFIG_KALLSYMS=y "$build_dir/.config"
+            fi
             grep -Fx CONFIG_EXYNOS990_BOOT_TRACE_INIT=y "$build_dir/.config"
             grep -Fx CONFIG_USB_DWC3_CONNECTED_WAKELOCK=y "$build_dir/.config"
             grep -Fx CONFIG_USB_DWC3_DUAL_ROLE=y "$build_dir/.config"
